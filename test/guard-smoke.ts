@@ -353,6 +353,7 @@ export async function runGuardSmoke({
 			commandRunning: false,
 			continuePending: false,
 			compacting: false,
+			turnsSinceOrigin: null,
 			streaming: false,
 			openWork: 0,
 		});
@@ -951,6 +952,94 @@ export async function runGuardSmoke({
 		check(
 			"[guard-growth-fire] session_start re-baselines (the read after it never nudges)",
 			reset.sent.length === 0,
+		);
+	}
+
+	// ── W3 cooldown ──
+	{
+		const origin = {
+			type: "message",
+			message: { role: "custom", customType: "handoff-origin" },
+		};
+		const assistant = { type: "message", message: { role: "assistant" } };
+		const userMsg = { type: "message", message: { role: "user" } };
+		const branchOf = (turns: number) => [
+			origin,
+			userMsg,
+			...Array.from({ length: turns }, () => assistant),
+		];
+		const noMessage = (env: Env) =>
+			env.sent.length === 0 &&
+			env.appended.length === 1 &&
+			env.appended[0].data.outcome === "cooldown";
+
+		const env = makeEnv({ branch: branchOf(3) });
+		fire(env);
+		check(
+			"[guard-cool-notify] origin + 3 assistant messages → one notify, no message, one cooldown entry",
+			env.notices.length === 1 &&
+				env.notices[0].text ===
+					"Context is high, but this session was just handed off — no handoff suggested." &&
+				env.notices[0].level === "info" &&
+				noMessage(env) &&
+				env.appended[0].customType === "handoff-guard" &&
+				env.appended[0].data.v === 1 &&
+				env.appended[0].data.tokens === 130_000,
+			JSON.stringify({ n: env.notices, a: env.appended, s: env.sent }),
+		);
+		env.settle(160_000);
+		env.settle(190_000);
+		check(
+			"[guard-cool-once] a second settle does nothing",
+			env.notices.length === 1 && env.appended.length === 1 && env.sent.length === 0,
+		);
+
+		const reloaded = makeEnv({ branch: branchOf(3) });
+		fire(reloaded);
+		const cooled = {
+			type: "custom",
+			customType: "handoff-guard",
+			data: { v: 1, outcome: "cooldown", tokens: 130_000, at: 1 },
+		};
+		const silent = makeEnv({
+			branch: [...branchOf(3), cooled],
+			entries: [cooled],
+		});
+		fire(silent);
+		check(
+			"[guard-cool-reload] a fresh registration over origin + 3 assistant messages cools down; over the cooldown entry it is silent",
+			reloaded.notices.length === 1 &&
+				noMessage(reloaded) &&
+				silent.notices.length === 0 &&
+				silent.sent.length === 0 &&
+				silent.appended.length === 0,
+		);
+
+		const grown = makeEnv({
+			branch: [...branchOf(3), cooled],
+			entries: [cooled],
+		});
+		grown.start();
+		grown.turnEnd(40_000);
+		grown.settle(300_000);
+		check(
+			"[guard-cool-grow-reload] after the cooldown a fresh registration grown past threshold + margin → no notify, no message, no entry",
+			grown.notices.length === 0 &&
+				grown.sent.length === 0 &&
+				grown.appended.length === 0,
+		);
+
+		const ten = makeEnv({ branch: branchOf(10) });
+		fire(ten);
+		const nine = makeEnv({ branch: branchOf(9) });
+		fire(nine);
+		check(
+			"[guard-cool-after] default cooldownTurns 10: 10 assistant messages → normal nudge, 9 → cooldown",
+			ten.sent.length === 1 &&
+				ten.appended[0].data.outcome === "nudged" &&
+				noMessage(nine) &&
+				nine.notices.length === 1,
+			JSON.stringify({ ten: ten.appended, nine: nine.appended }),
 		);
 	}
 
