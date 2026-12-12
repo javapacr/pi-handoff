@@ -294,6 +294,7 @@ export async function executeHandoff(
 							skills: gathered.context.skills,
 							cwd: gathered.context.cwd,
 							contextUsage: gathered.context.contextUsage,
+							carryPlan: gathered.carryPlan,
 						},
 						settings,
 						(status) => setPhase(status),

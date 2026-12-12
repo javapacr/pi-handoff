@@ -294,3 +294,42 @@ export function planCarry(
 			);
 	}
 }
+
+function handoffDecisionText(plan: CarryPlan): string {
+	if (plan.decision === "keep") return "keep";
+	return plan.routeTo === null ? "route" : `route to ${plan.routeTo}`;
+}
+
+/**
+ * The detached payload's `## Session State` block, rendered from the plan the
+ * gatherer already computed. `null` when there is nothing to report. Omits
+ * open checklist item text: that needs the state config, which pi-handoff
+ * does not load.
+ */
+export function renderSessionStateBlock(plan: CarryPlan | null): string | null {
+	if (plan === null || plan.replay.kind === "absent") return null;
+	const decision = `Handoff decision: ${handoffDecisionText(plan)}`;
+	if (plan.replay.kind === "drift") {
+		return [
+			"## Session State",
+			"",
+			"Replay: unrecognized schema — no replayed values",
+			decision,
+			`Launch stamp: ${plan.stampLine}`,
+		].join("\n");
+	}
+	const { mode, current, marks, path } = plan.replay.state;
+	const markLines = Object.entries(marks).map(
+		([id, evidence]) => `- ${id}: ${evidence.replace(/[\r\n]+/g, " ")}`,
+	);
+	return [
+		"## Session State",
+		"",
+		`Mode: ${mode}`,
+		`Current state: ${current ?? "none"}`,
+		...(markLines.length > 0 ? ["Marks:", ...markLines] : ["Marks: none"]),
+		`Transition path: ${path.length > 0 ? path.join(" → ") : "none"}`,
+		decision,
+		`Launch stamp: ${plan.stampLine}`,
+	].join("\n");
+}
