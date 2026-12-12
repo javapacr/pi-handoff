@@ -541,6 +541,8 @@ check(
 			"tui_filled_handoff",
 			"handoff_command_start",
 			"handoff_command_complete",
+			"subagent:async-started",
+			"subagent:async-complete",
 		]),
 	JSON.stringify(s.eventsOn.map(([c]) => c)),
 );

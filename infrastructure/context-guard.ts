@@ -30,7 +30,11 @@ import { replaySessionStates } from "../domain/session-state-carry";
 import type { HandoffSettings } from "../domain/types";
 import { HANDOFF_CHANNELS } from "./event-channels";
 import { PENDING_FLAG_TIMEOUT_MS } from "./event-registration";
-import { openWorkCount } from "./idle-sources";
+import {
+	openWorkCount,
+	trackSubagentRuns,
+	type SubagentRunTracker,
+} from "./idle-sources";
 
 const ROLE_CHANNEL = "session-states:role";
 const STATE_CHANNEL = "session-states:state";
@@ -89,6 +93,7 @@ export function registerContextGuard(
 	let runtime = freshRuntime(null);
 	let unsubscribers: Array<() => void> = [];
 	let subscribed = false;
+	let runTracker: SubagentRunTracker | null = null;
 
 	/** Show why a manager/lead has the guard off; clear it otherwise. */
 	function refreshStatus(): void {
@@ -155,11 +160,14 @@ export function registerContextGuard(
 		unsubscribers = channels
 			.map(([channel, handler]) => pi.events.on(channel, handler))
 			.filter((off): off is () => void => typeof off === "function");
+		runTracker = trackSubagentRuns(pi);
 	}
 
 	function unsubscribe(): void {
 		for (const off of unsubscribers) off();
 		unsubscribers = [];
+		runTracker?.dispose();
+		runTracker = null;
 		subscribed = false;
 	}
 
@@ -239,7 +247,7 @@ export function registerContextGuard(
 			continuePending: editorHoldsContinue(ctx),
 			compacting: isCompacting(),
 			streaming: !ctx.isIdle() || ctx.hasPendingMessages(),
-			openWork: openWorkCount(ctx),
+			openWork: runTracker ? openWorkCount(ctx, runTracker) : 0,
 		});
 		if (!decision.nudge) return;
 
