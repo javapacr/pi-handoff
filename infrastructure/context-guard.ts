@@ -29,6 +29,7 @@ import {
 import { replaySessionStates } from "../domain/session-state-carry";
 import type { HandoffSettings } from "../domain/types";
 import { HANDOFF_CHANNELS } from "./event-channels";
+import { PENDING_FLAG_TIMEOUT_MS } from "./event-registration";
 import { openWorkCount } from "./idle-sources";
 
 const ROLE_CHANNEL = "session-states:role";
@@ -42,7 +43,8 @@ const COMPACTION_STALE_MS = 300_000;
 interface GuardRuntime extends GuardRoleState {
 	/** Context tokens at the first measurement of this session; null until measured. */
 	baseline: number | null;
-	continueStaged: boolean;
+	/** When `continue` staged `/continue`; null when nothing is staged. */
+	continueStagedSince: number | null;
 	commandRunning: boolean;
 	compactingSince: number | null;
 	/** Session ctx kept for bus handlers, which get none; stale after replacement. */
@@ -56,7 +58,7 @@ function freshRuntime(ctx: ExtensionContext | null): GuardRuntime {
 		mode: null,
 		state: null,
 		baseline: null,
-		continueStaged: false,
+		continueStagedSince: null,
 		commandRunning: false,
 		compactingSince: null,
 		ctx,
@@ -132,7 +134,7 @@ export function registerContextGuard(
 			[
 				HANDOFF_CHANNELS.tuiFilledHandoff,
 				() => {
-					runtime.continueStaged = true;
+					runtime.continueStagedSince = Date.now();
 				},
 			],
 			[
@@ -144,7 +146,7 @@ export function registerContextGuard(
 			[
 				HANDOFF_CHANNELS.commandComplete,
 				() => {
-					runtime.continueStaged = false;
+					runtime.continueStagedSince = null;
 					runtime.commandRunning = false;
 				},
 			],
@@ -170,6 +172,14 @@ export function registerContextGuard(
 		return (
 			runtime.compactingSince !== null &&
 			Date.now() - runtime.compactingSince < COMPACTION_STALE_MS
+		);
+	}
+
+	/** Staged only while younger than the auto-submit flag timeout (a stale stage must not mute the guard). */
+	function isContinueStaged(): boolean {
+		return (
+			runtime.continueStagedSince !== null &&
+			Date.now() - runtime.continueStagedSince < PENDING_FLAG_TIMEOUT_MS
 		);
 	}
 
@@ -200,6 +210,9 @@ export function registerContextGuard(
 	});
 	pi.on("session_compact", () => {
 		runtime.compactingSince = null;
+		// The context just shrank: re-baseline on the next read so a large
+		// resumed session that compacts can still grow into a nudge.
+		runtime.baseline = null;
 	});
 	pi.on("session_compact_failed", () => {
 		runtime.compactingSince = null;
@@ -221,7 +234,7 @@ export function registerContextGuard(
 			tokens,
 			baseline: baselineBeforeRead,
 			alreadyNudged: hasGuardEntry(ctx.sessionManager.getEntries()),
-			continueStaged: runtime.continueStaged,
+			continueStaged: isContinueStaged(),
 			commandRunning: runtime.commandRunning,
 			continuePending: editorHoldsContinue(ctx),
 			compacting: isCompacting(),

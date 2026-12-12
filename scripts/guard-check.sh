@@ -11,7 +11,14 @@ fi
 
 cd "$(dirname "$0")/.." || exit 1
 
-output="$(npm test 2>&1)"
+# A private TMPDIR: smoke's zero-write checks snapshot tmpdir() and flake when
+# another repo writes to the shared one.
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/guard-check.XXXXXX")" || {
+	echo "guard-check: cannot create a private TMPDIR"
+	exit 1
+}
+trap 'rm -rf "$tmp"' EXIT
+output="$(TMPDIR="$tmp" npm test 2>&1)"
 suite_status=$?
 
 status=0

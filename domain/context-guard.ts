@@ -157,6 +157,11 @@ export function guardStatusText(
 	if (!isGuardRole(roleState.role) || isGuardActive(roleState, hasUI)) {
 		return undefined;
 	}
+	if (roleState.mode === ACTIVE_MODE) {
+		return hasUI
+			? `guard off — role ${roleState.role}, mode active, no state`
+			: `guard off — role ${roleState.role}, no UI`;
+	}
 	return `guard off — role ${roleState.role}, mode ${roleState.mode ?? "unknown"}`;
 }
 

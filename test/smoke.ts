@@ -545,6 +545,33 @@ check(
 	JSON.stringify(s.eventsOn.map(([c]) => c)),
 );
 {
+	// End to end through the extension entry: `handoff.contextGuard.enabled:
+	// false` leaves only handoff's own hooks and bus channel.
+	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+	try {
+		process.env.PI_CODING_AGENT_DIR = scratchDir("pih-guard-off-", {
+			handoff: { contextGuard: { enabled: false } },
+		});
+		const off = makeMockPi();
+		handoffExtension(off.pi);
+		const hooks = off.apiOn.map(([e]) => e).sort();
+		const channels = off.eventsOn.map(([c]) => c);
+		check(
+			"[guard-off-disabled] enabled:false via settings.json → no turn_end/session_compact* hooks, only handoff's own bus channel",
+			JSON.stringify(hooks) ===
+				JSON.stringify([
+					"agent_settled",
+					"session_shutdown",
+					"session_start",
+				]) && JSON.stringify(channels) === JSON.stringify(["tui_filled_handoff"]),
+			JSON.stringify({ hooks, channels }),
+		);
+	} finally {
+		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+	}
+}
+{
 	const { HANDOFF_CHANNELS } = await import(
 		join(repo, "infrastructure/event-channels.ts")
 	);

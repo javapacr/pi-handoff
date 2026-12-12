@@ -36,6 +36,21 @@ interface EnvOptions {
 
 const LEAD_WAIT: Session = { role: "lead", state: "wait", mode: "active" };
 
+/** pi-session-states' `session-states:role` entry (no `kind`). */
+function roleEntry(role: string) {
+	return {
+		type: "custom",
+		customType: "session-states:role",
+		data: { v: 1, role, source: "detected" },
+	};
+}
+
+const WAIT_TRANSITION = {
+	type: "custom",
+	customType: "session-states:transition",
+	data: { v: 1, kind: "transition", to: "wait" },
+};
+
 export async function runGuardSmoke({
 	repo,
 	check,
@@ -50,7 +65,7 @@ export async function runGuardSmoke({
 	const { replaySessionStates } = await import(
 		join(repo, "domain/session-state-carry.ts")
 	);
-	const { resolveGuardConfig, buildNudgeMessage } = guardDomain;
+	const { resolveGuardConfig, buildNudgeMessage, decideNudge } = guardDomain;
 
 	function makeEnv(opts: EnvOptions = {}) {
 		const session = opts.session === undefined ? LEAD_WAIT : opts.session;
@@ -84,7 +99,7 @@ export async function runGuardSmoke({
 				emitted.push({ ch, payload });
 				for (const handler of [...(busHandlers.get(ch) ?? [])]) handler(payload);
 				if (ch === QUERY && session) {
-					env.emit(ROLE, { v: 1, role: session.role, source: "entry" });
+					env.emit(ROLE, { v: 1, role: session.role, source: "detected" });
 					env.emit(STATE, {
 						v: 1,
 						role: session.role,
@@ -309,6 +324,43 @@ export async function runGuardSmoke({
 			"[guard-nudge-null] non-finite tokens → no nudge",
 			nanEnv.sent.length === 0,
 		);
+		const noUsage = makeEnv();
+		noUsage.ctx.getContextUsage = () => undefined;
+		let usageThrew: unknown = null;
+		try {
+			noUsage.start();
+			noUsage.turnEnd(40_000);
+			noUsage.settle(130_000);
+		} catch (e) {
+			usageThrew = e;
+		}
+		check(
+			"[guard-nudge-null] getContextUsage() undefined → no throw, nothing sent or notified",
+			usageThrew === null &&
+				noUsage.sent.length === 0 &&
+				noUsage.notices.length === 0 &&
+				noUsage.appended.length === 0,
+			String(usageThrew),
+		);
+		const decision = decideNudge({
+			config: resolveGuardConfig(undefined),
+			roleState: { role: "lead", mode: "active", state: "wait" },
+			hasUI: true,
+			tokens: null,
+			baseline: 40_000,
+			alreadyNudged: false,
+			continueStaged: false,
+			commandRunning: false,
+			continuePending: false,
+			compacting: false,
+			streaming: false,
+			openWork: 0,
+		});
+		check(
+			"[guard-nudge-null] decideNudge with tokens null and a baseline → tokens-unknown",
+			decision.nudge === false && decision.reason === "tokens-unknown",
+			JSON.stringify(decision),
+		);
 	}
 
 	// ── I3 once per session ──
@@ -365,6 +417,32 @@ export async function runGuardSmoke({
 		);
 	}
 	{
+		const realNow = Date.now;
+		let expired: { heldBack: boolean; firedAfter: boolean };
+		let heldAtEdge = false;
+		try {
+			const base = realNow();
+			let offset = 0;
+			Date.now = () => base + offset;
+			expired = gate(
+				(env) => env.emit("tui_filled_handoff", {}),
+				(env) => {
+					offset = 179_999;
+					env.settle(130_000);
+					heldAtEdge = env.sent.length === 0 && env.notices.length === 0;
+					offset = 180_001;
+				},
+			);
+		} finally {
+			Date.now = realNow;
+		}
+		check(
+			"[guard-mid-staged] a staged `continue` that never completes still holds at 179.999 s and stops holding after 180 s",
+			expired.heldBack && heldAtEdge && expired.firedAfter,
+			JSON.stringify({ ...expired, heldAtEdge }),
+		);
+	}
+	{
 		const pending = gate(
 			(env) => {
 				env.editorText = "  /continue";
@@ -398,14 +476,18 @@ export async function runGuardSmoke({
 	{
 		const compacting = gate(
 			(env) => env.run("session_before_compact"),
-			(env) => env.run("session_compact"),
+			(env) => {
+				env.run("session_compact");
+				// compaction resets the baseline; the next read re-baselines
+				env.turnEnd(40_000);
+			},
 		);
 		const failed = gate(
 			(env) => env.run("session_before_compact"),
 			(env) => env.run("session_compact_failed"),
 		);
 		check(
-			"[guard-mid-compact] no nudge while compaction runs; fires after session_compact",
+			"[guard-mid-compact] no nudge while compaction runs; fires once context grows past the fresh baseline taken after session_compact",
 			compacting.heldBack && compacting.firedAfter,
 			JSON.stringify(compacting),
 		);
@@ -474,6 +556,14 @@ export async function runGuardSmoke({
 			"[guard-off-role] role outside {manager, lead} → silent",
 			worker.sent.length === 0 && worker.notices.length === 0,
 		);
+		const team = makeEnv({
+			session: { role: "team", state: "wait", mode: "active" },
+		});
+		fire(team);
+		check(
+			"[guard-off-role] role team → silent",
+			team.sent.length === 0 && team.notices.length === 0,
+		);
 		const manager = makeEnv({
 			session: { role: "manager", state: "wait", mode: "active" },
 		});
@@ -501,6 +591,20 @@ export async function runGuardSmoke({
 			"[guard-off-mode] active mode without a state name → silent",
 			noState.sent.length === 0,
 		);
+		const emptyState = makeEnv({ session: null });
+		emptyState.start();
+		emptyState.emit(STATE, {
+			v: 1,
+			role: "lead",
+			state: "",
+			mode: "active",
+		});
+		emptyState.turnEnd(40_000);
+		emptyState.settle(130_000);
+		check(
+			"[guard-off-mode] active mode with an empty state name → silent",
+			emptyState.sent.length === 0 && emptyState.notices.length === 0,
+		);
 	}
 	{
 		const silent = makeEnv({ session: null });
@@ -520,7 +624,7 @@ export async function runGuardSmoke({
 		);
 		const badVersion = makeEnv({ session: null });
 		badVersion.start();
-		badVersion.emit(ROLE, { v: 2, role: "lead", source: "flag" });
+		badVersion.emit(ROLE, { v: 2, role: "lead", source: "detected" });
 		badVersion.emit(STATE, { v: 2, role: "lead", state: "wait", mode: "active" });
 		badVersion.emit(ROLE, { v: 1, role: 7 });
 		badVersion.turnEnd(40_000);
@@ -603,7 +707,7 @@ export async function runGuardSmoke({
 			session: { role: "worker", state: "wait", mode: "active" },
 		});
 		roleSwitch.start();
-		roleSwitch.emit(ROLE, { v: 1, role: "manager", source: "flag" });
+		roleSwitch.emit(ROLE, { v: 1, role: "manager", source: "detected" });
 		roleSwitch.turnEnd(40_000);
 		roleSwitch.settle(130_000);
 		check(
@@ -612,19 +716,11 @@ export async function runGuardSmoke({
 		);
 	}
 	{
-		const roleEntry = {
-			type: "custom",
-			customType: "session-states:role",
-			data: { v: 1, role: "lead", source: "flag" },
-		};
-		const transition = {
-			type: "custom",
-			customType: "session-states:transition",
-			data: { v: 1, kind: "transition", to: "wait" },
-		};
+		const lead = roleEntry("lead");
+		const transition = WAIT_TRANSITION;
 		const resumed = makeEnv({
 			session: null,
-			branch: [roleEntry, transition],
+			branch: [lead, transition],
 		});
 		fire(resumed);
 		check(
@@ -633,27 +729,46 @@ export async function runGuardSmoke({
 				resumed.notices[0].text.endsWith("(state wait)"),
 			JSON.stringify(resumed.notices),
 		);
-		const roleOnly = makeEnv({ session: null, branch: [roleEntry] });
+		const roleOnly = makeEnv({ session: null, branch: [lead] });
 		fire(roleOnly);
 		check(
 			"[guard-on-entry] a role entry without a state stays off",
 			roleOnly.sent.length === 0,
 		);
+		const laterEmit = makeEnv({
+			session: { role: "team", state: "wait", mode: "active" },
+			branch: [lead, transition],
+		});
+		fire(laterEmit);
+		check(
+			"[guard-on-entry] a later bus answer (role team) overrides the branch's lead entry → silent",
+			laterEmit.sent.length === 0 && laterEmit.notices.length === 0,
+		);
+		const newestLead = makeEnv({
+			session: null,
+			branch: [roleEntry("team"), lead, transition],
+		});
+		fire(newestLead);
+		check(
+			"[guard-on-entry] the newest role entry wins: team then lead → nudge",
+			newestLead.sent.length === 1,
+		);
+		const newestTeam = makeEnv({
+			session: null,
+			branch: [lead, roleEntry("team"), transition],
+		});
+		fire(newestTeam);
+		check(
+			"[guard-on-entry] the newest role entry wins: lead then team → silent",
+			newestTeam.sent.length === 0 && newestTeam.notices.length === 0,
+		);
 	}
 
 	// ── I6 carry stays whole with a role entry ──
 	{
-		const roleEntry = {
-			type: "custom",
-			customType: "session-states:role",
-			data: { v: 1, role: "lead", source: "flag" },
-		};
-		const transition = {
-			type: "custom",
-			customType: "session-states:transition",
-			data: { v: 1, kind: "transition", to: "wait" },
-		};
-		const replay = replaySessionStates([roleEntry, transition]);
+		const lead = roleEntry("lead");
+		const transition = WAIT_TRANSITION;
+		const replay = replaySessionStates([lead, transition]);
 		check(
 			"[guard-role-entry-replay] a session-states:role entry plus a transition replays ok, same state",
 			replay.kind === "ok" &&
@@ -663,7 +778,7 @@ export async function runGuardSmoke({
 		);
 		check(
 			"[guard-role-entry-replay] a role entry alone is not counted",
-			replaySessionStates([roleEntry]).kind === "absent",
+			replaySessionStates([lead]).kind === "absent",
 		);
 		const drift = replaySessionStates([
 			{ type: "custom", customType: "session-states:other", data: { v: 1 } },
@@ -699,8 +814,47 @@ export async function runGuardSmoke({
 		headless.start();
 		check(
 			"[guard-why-status] without a UI the guard is off and the status says so",
-			headless.statuses.some((s) => s.text === "guard off — role lead, mode active"),
+			headless.statuses.some((s) => s.text === "guard off — role lead, no UI"),
 			JSON.stringify(headless.statuses),
+		);
+		const noState = makeEnv({ session: null });
+		noState.start();
+		noState.emit(STATE, { v: 1, role: "lead", state: "", mode: "active" });
+		check(
+			"[guard-why-status] active mode with an empty state names the missing state",
+			noState.statuses.at(-1)?.text ===
+				"guard off — role lead, mode active, no state",
+			JSON.stringify(noState.statuses),
+		);
+		const nullState = makeEnv({ session: null });
+		nullState.start();
+		nullState.emit(STATE, { v: 1, role: "lead", state: null, mode: "active" });
+		check(
+			"[guard-why-status] active mode with a null state names the missing state",
+			nullState.statuses.at(-1)?.text ===
+				"guard off — role lead, mode active, no state",
+			JSON.stringify(nullState.statuses),
+		);
+		const fromEntry = makeEnv({
+			session: null,
+			branch: [roleEntry("lead")],
+		});
+		fromEntry.start();
+		check(
+			"[guard-why-status] a resume seeded only from the role entry (no transitions, no bus answer) shows mode unknown",
+			fromEntry.statuses.at(-1)?.text === "guard off — role lead, mode unknown",
+			JSON.stringify(fromEntry.statuses),
+		);
+		const entryHeadless = makeEnv({
+			session: null,
+			branch: [roleEntry("lead"), WAIT_TRANSITION],
+			hasUI: false,
+		});
+		entryHeadless.start();
+		check(
+			"[guard-why-status] a resume with replayed active state but no UI says no UI",
+			entryHeadless.statuses.at(-1)?.text === "guard off — role lead, no UI",
+			JSON.stringify(entryHeadless.statuses),
 		);
 	}
 	{
@@ -767,6 +921,27 @@ export async function runGuardSmoke({
 		check(
 			"[guard-growth-fire] growthMargin 0 nudges at the threshold without growth",
 			noMargin.sent.length === 1,
+		);
+		const rolling = makeEnv();
+		rolling.start();
+		rolling.turnEnd(40_000);
+		rolling.turnEnd(125_000);
+		rolling.settle(130_000);
+		check(
+			"[guard-growth-fire] the baseline stays at the first read (not rolling): exactly one nudge",
+			rolling.sent.length === 1 && rolling.appended.length === 1,
+			JSON.stringify(rolling.sent.length),
+		);
+		const compacted = makeEnv();
+		compacted.start();
+		compacted.turnEnd(160_000);
+		compacted.run("session_compact");
+		compacted.turnEnd(40_000);
+		compacted.settle(120_000);
+		check(
+			"[guard-growth-fire] session_compact re-baselines: a resumed large session that compacts then grows nudges once",
+			compacted.sent.length === 1,
+			JSON.stringify(compacted.sent.length),
 		);
 		const reset = makeEnv();
 		reset.start();

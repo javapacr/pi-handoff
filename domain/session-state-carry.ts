@@ -153,7 +153,9 @@ function reduce(
  * Replay the session-states v1 events found in a branch. Only `type:"custom"`
  * entries whose customType starts with `session-states:` count; the
  * `custom_message` entries upstream also writes are ignored. One malformed
- * counted entry refuses the whole replay (`drift`).
+ * counted entry refuses the whole replay (`drift`). Exception: the kind-less
+ * `session-states:role` entry (pi-session-states' role marker) is skipped, not
+ * counted, so it never drifts a replay.
  */
 export function replaySessionStates(
 	entries: readonly unknown[],
