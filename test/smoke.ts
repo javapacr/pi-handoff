@@ -382,8 +382,8 @@ check(
 	deriveSessionTitle(null, "Do the thing.\nmore detail") === "Do the thing.",
 );
 
-// ── 1b. template v2 contract: version + test-enforced skill mirror ──
-console.log("template v2 + skill contract sync:");
+// ── 1b. template v3 contract: version + test-enforced skill mirror ──
+console.log("template v3 + skill contract sync:");
 // The staged tree copies only .ts files, so the skill is read from the
 // ORIGINAL repo root — byte-equality against the rendered constant is
 // unaffected: the constant and the skill ship in the same commit.
@@ -3734,6 +3734,15 @@ console.log("W2 template v3 and detached block:");
 			sysHead.includes("state checklist does not already load"),
 	);
 
+	const stampOf = (payload: string) => /Launch stamp: (.*)/.exec(payload)?.[1];
+	const lineOf2 = (r: ExecutorRun) => (r.session.liveMessages[0] ?? "").split("\n")[1];
+	const blockOf = (payload: string) => {
+		const start = payload.indexOf("## Session State\n");
+		if (start === -1) return null;
+		const end = payload.indexOf("\n\n## ", start);
+		return payload.slice(start, end === -1 ? undefined : end);
+	};
+
 	// ── block ──
 	const OK_BLOCK =
 		"## Session State\n\nMode: active\nCurrent state: build\nMarks:\n- tests: ev2\n- review: approved\nTransition path: classify → build\nHandoff decision: keep\nLaunch stamp: Session state: kept build (2 marks carried)";
@@ -3781,6 +3790,11 @@ console.log("W2 template v3 and detached block:");
 		payloadOf(routeRun).includes("Handoff decision: route\n") &&
 			routeRun.session.customEntries.length === 0,
 	);
+	check(
+		"[W2-once] route run: Launch stamp equals live message line 2",
+		stampOf(payloadOf(routeRun)) === lineOf2(routeRun),
+		json({ stamp: stampOf(payloadOf(routeRun)), live: lineOf2(routeRun) }),
+	);
 
 	// ── noblock ──
 	check(
@@ -3801,6 +3815,119 @@ console.log("W2 template v3 and detached block:");
 			`[W2-drift] ${name} → drift block, no Mode line, one newSession`,
 			pl.includes(DRIFT_BLOCK) && !pl.includes("Mode:") && r.newSessionCalls === 1,
 			json({ newSessionCalls: r.newSessionCalls }),
+		);
+		check(
+			`[W2-drift] ${name} → Launch stamp equals live message line 2`,
+			stampOf(pl) === lineOf2(r),
+			json({ stamp: stampOf(pl), live: lineOf2(r) }),
+		);
+	}
+	{
+		const r = await runExecutor(VALID_DOC, { rawArgs: "fix it", branch: branchOf("drift-version") });
+		const pl = payloadOf(r);
+		check(
+			"[W2-drift] drift-version with a goal → exact drift block, Handoff decision: route, one newSession, nothing seeded",
+			blockOf(pl) === DRIFT_BLOCK.replace("Handoff decision: keep", "Handoff decision: route") &&
+				r.newSessionCalls === 1 &&
+				r.session.customEntries.length === 0 &&
+				stampOf(pl) === lineOf2(r),
+			json({ block: blockOf(pl), entries: r.session.customEntries }),
+		);
+	}
+
+	// ── block, every replay mode, via the executor ──
+	for (const name of ["off", "dormant", "unset", "active-one", "active-build"]) {
+		const sc = scenarios[name];
+		const r = await runExecutor(VALID_DOC, { rawArgs: "", branch: branchOf(name) });
+		const pl = payloadOf(r);
+		const stamp = lineOf2(r);
+		const marks = Object.entries(sc.replayed.marks as Record<string, string>);
+		const path = (sc.branch as any[])
+			.filter((e) => e.customType === "session-states:transition")
+			.map((e) => e.data.to);
+		const expected = [
+			"## Session State",
+			"",
+			`Mode: ${sc.replayed.mode}`,
+			`Current state: ${sc.replayed.current ?? "none"}`,
+			...(marks.length > 0
+				? ["Marks:", ...marks.map(([id, ev]) => `- ${id}: ${ev}`)]
+				: ["Marks: none"]),
+			`Transition path: ${path.length > 0 ? path.join(" → ") : "none"}`,
+			"Handoff decision: keep",
+			`Launch stamp: ${stamp}`,
+		].join("\n");
+		check(
+			`[W2-block] executor run on ${name} → exact ok block, keep, stamp equals live line 2`,
+			blockOf(pl) === expected && stamp.startsWith("Session state:"),
+			json({ block: blockOf(pl), expected }),
+		);
+	}
+	{
+		const r = await runExecutor(VALID_DOC, { rawArgs: "fix it", branch: branchOf("off") });
+		const pl = payloadOf(r);
+		const stamp = lineOf2(r);
+		check(
+			"[W2-block] route variant on off → Handoff decision: route, stamp stays mode-first and equals live line 2",
+			(blockOf(pl) ?? "").includes("\nHandoff decision: route\n") &&
+				stampOf(pl) === stamp &&
+				stamp === "Session state: kept off",
+			json({ block: blockOf(pl), stamp }),
+		);
+	}
+
+	// ── renderSessionStateBlock, direct ──
+	{
+		const { renderSessionStateBlock } = carryModule;
+		check("[W2-block] renderSessionStateBlock(null) === null", renderSessionStateBlock(null) === null);
+		const multiline = {
+			decision: "keep",
+			routeTo: null,
+			seed: [],
+			stampLine: "Session state: kept build (1 mark carried)",
+			replay: {
+				kind: "ok",
+				state: {
+					mode: "active",
+					current: "build",
+					marks: { m1: "line1\n\nline2\r\nline3" },
+					markWho: { m1: "agent" },
+					path: ["build"],
+				},
+			},
+		};
+		check(
+			"[W2-block] multi-line evidence collapses to single spaces",
+			renderSessionStateBlock(multiline)?.split("\n").includes("- m1: line1 line2 line3") === true,
+			json(renderSessionStateBlock(multiline)),
+		);
+		const routed = planCarry(branchOf("active-build"), { via: "continue", nextState: "plan" });
+		const routedBlock: string = renderSessionStateBlock(routed) ?? "";
+		check(
+			"[W2-block] planCarry route to another state renders `route to plan` and the plan's stamp",
+			routed.routeTo === "plan" &&
+				routedBlock.includes("\nHandoff decision: route to plan\n") &&
+				routedBlock.endsWith(`\nLaunch stamp: ${routed.stampLine}`),
+			routedBlock,
+		);
+	}
+
+	// ── block adjacency and template omit guidance ──
+	{
+		const start = keepPayload.indexOf("## Conversation History");
+		const next = keepPayload.indexOf("\n## ", start + 1);
+		check(
+			"[W2-block] the heading right after ## Conversation History is ## Session State",
+			start !== -1 && keepPayload.slice(next + 1).startsWith("## Session State\n"),
+			keepPayload.slice(next, next + 40),
+		);
+	}
+	for (const [label, text] of [["template", tpl], ["skill fence", skillFence]] as const) {
+		check(
+			`[W2-template] ${label}: Session State placeholder says to omit when session states are not in use`,
+			sectionOf(`\n${text}`, "## Session State").includes(
+				"Omit the section when session states are not in use",
+			),
 		);
 	}
 }
