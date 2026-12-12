@@ -24,6 +24,8 @@ import {
 	HANDOFF_OUTPUT_TEMPLATE,
 	handoffGoalBlock,
 } from "../domain/handoff-template";
+import { renderSessionStateBlock } from "../domain/session-state-carry";
+import type { CarryPlan } from "../domain/session-state-carry";
 
 /**
  * Match a model reference against the available models.
@@ -103,7 +105,7 @@ function resolveHandoffModel(
 }
 
 function buildSystemPrompt(goal: string | null): string {
-	return `You are a context transfer assistant. You receive a conversation history plus structured metadata (todos, git state, document files, loaded skills, working directory, context usage).
+	return `You are a context transfer assistant. You receive a conversation history plus structured metadata (session state, todos, git state, document files, loaded skills, working directory, context usage).
 
 ${handoffGoalBlock(goal)}
 
@@ -112,13 +114,17 @@ Write a handoff document summarising the current conversation so a fresh agent c
 ${HANDOFF_CRITICAL_RULES}
 
 The output must:
-1. Summarise what was done and what matters (decisions, findings, approaches) — reference specs, plans, ADRs, issues by path/URL instead of reproducing them
-2. Include relevant file paths that were discussed or modified
-3. Carry forward the todo list (preserving done/pending state)
-4. For each git repo involved (there may be multiple across different working directories), include the repo's working directory, branch, and key recent changes. Omit the Git State section entirely if no git repos were involved.
-5. Suggest skills the new session should invoke based on the work context
-6. State the next task clearly
-7. End with the ## Next Task section — this is extracted and sent as the live prompt to the new session
+1. Open with ## Role & Brief when the conversation shows a distinct role, agent or persona and the brief it worked to (standing instructions, constraints, definition of done) — terse bullets
+2. Write ## Session State from the payload's ## Session State block (mode, current state, done marks as "- <id> — <evidence>", transition path, keep or route decision). Omit ## Session State entirely when the payload has no ## Session State block
+3. Summarise what was done and what matters (decisions, findings, approaches) in ## Context — reference specs, plans, ADRs, issues by path/URL instead of reproducing them — and include verification state (what was tested or checked, with the result) and approaches tried and rejected, each with why
+4. Add ## Key Facts: exact identifiers, paths, versions, commands, numbers and constraints the next session must not rediscover
+5. Include relevant file paths that were discussed or modified
+6. Carry forward the todo list (preserving done/pending state)
+7. For each git repo involved (there may be multiple across different working directories), include the repo's working directory, branch, and key recent changes. Add the Checkout (main checkout or linked worktree), ahead/behind and PR lines only when the payload or conversation shows them — drop any line you do not know. Omit the Git State section entirely if no git repos were involved.
+8. Add ## In-Flight for unfinished work (half-applied edits, running processes, pending reviews, uncommitted experiments) with how to resume or clean it up, and ## Open Questions for unresolved questions with who decides and the default assumed
+9. Suggest only skills the next session's state checklist does not already load
+10. State the next task clearly
+11. End with the ## Next Task section — this is extracted and sent as the live prompt to the new session
 
 Use exactly this output format — omit any section that has no content:
 
@@ -135,10 +141,14 @@ function buildUserPayload(opts: {
 	skills: string | null;
 	cwd: string;
 	contextUsage: ContextUsage | undefined;
+	carryPlan: CarryPlan | null;
 }): string {
 	const sections: string[] = [
 		`## Conversation History\n\n${opts.conversationText}`,
 	];
+
+	const sessionStateBlock = renderSessionStateBlock(opts.carryPlan);
+	if (sessionStateBlock) sections.push(sessionStateBlock);
 
 	if (opts.todos) {
 		sections.push(`## Current Todos\n\n${opts.todos}`);
@@ -203,6 +213,7 @@ export interface PromptGenerationInput {
 	skills: string | null;
 	cwd: string;
 	contextUsage: ContextUsage | undefined;
+	carryPlan: CarryPlan | null;
 }
 
 export async function generateHandoffPrompt(
@@ -225,6 +236,7 @@ export async function generateHandoffPrompt(
 		skills: input.skills,
 		cwd: input.cwd,
 		contextUsage: input.contextUsage,
+		carryPlan: input.carryPlan,
 	});
 
 	const initialLine = `Generating handoff prompt · context: ${formatK(input.conversationText.length)}`;

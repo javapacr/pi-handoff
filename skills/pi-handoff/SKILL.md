@@ -34,7 +34,7 @@ When the user asks for a handoff (or you propose one and they agree):
    directory, no path. The `## Document Files` section is self-computed (see
    below).
 2. **Call the `continue` tool** with
-   `{"document": "<the filled template, ## Context through ## Next Task>"}`
+   `{"document": "<the filled template, first section through ## Next Task>"}`
    (plus `nextState` when the next task is in a different session state, see
    below) — the full text inline as one string. It validates the document and stages
    `/continue`. If it
@@ -55,28 +55,48 @@ Use EXACTLY this output format — omit any section that has no content. Your
 document ENDS at `## Next Task`:
 
 ```markdown
+## Role & Brief
+[Who you were in this session (role, agent or persona) and the brief you worked to — standing instructions, constraints, definition of done. 2-5 terse bullets. Omit the section when there was no distinct role or brief.]
+
+## Session State
+[Mode (active | off | dormant | unset), current state, done checklist marks as `- <id> — <evidence>`, the transition path (e.g. classify → plan → build), and whether this handoff keeps the state or routes — with the tentative next state when it routes. Omit the section when session states are not in use.]
+
 ## Context
-[What was done, key decisions, approaches — 3-8 bullet points. Reference specs, plans, ADRs, issues by path/URL instead of duplicating.]
+[What was done, key decisions, approaches — 3-8 bullet points. Reference specs, plans, ADRs, issues by path/URL instead of duplicating. Include verification state (what was tested or checked, with the result) and approaches tried and rejected, each with why.]
+
+## Key Facts
+[Facts the next session must not rediscover — exact identifiers, paths, versions, commands, numbers, constraints learned the hard way. Terse bullets. Omit the section when there are none.]
 
 ## Git State
 
 ### repo-name (/path/to/repo)
-Branch: <branch>
+Checkout: <main checkout | linked worktree of /path/to/main/checkout>
+Branch: <branch> (<ahead N, behind M vs upstream | no upstream>)
+PR: <#number URL (state) | none>
 Recent changes:
 - path/to/file — what changed
 
 Recent commits:
 - abc1234 message
 
+[Per repo, write only what this session shows — drop a line you do not know.]
+
 ## Document Files
 [One `- <path> — <in-session|git-only> — <optional one-line what-it-is>` line per document file created or edited this session — omit the section when there are none. The annotation is optional for git-only rows.]
+
+## In-Flight
+[Work started but not finished — half-applied edits, running processes or background jobs, pending reviews, uncommitted experiments — each with how to resume or clean it up. Omit the section when there is none.]
 
 ## Active Tasks
 - [ ] pending task
 - [x] completed task
 
+## Open Questions
+[Unresolved questions and pending decisions, each with who decides and the default being assumed. Omit the section when there are none.]
+
 ## Suggested Skills
 Invoke on start: skill-a, skill-b
+[List only skills the next session's state checklist does not already load.]
 
 ## Working Directory
 /path/to/project
@@ -89,6 +109,31 @@ This block mirrors `HANDOFF_OUTPUT_TEMPLATE` in
 `domain/handoff-template.ts`; a smoke check enforces byte-equality between
 this fenced block and that constant — never edit one without the other. The
 detached `/handoff` system prompt embeds the same constant.
+
+### New sections (template v3)
+
+Every new section is omitted when empty; keep bullets terse.
+
+- `## Role & Brief` — who you were (role, agent or persona) and the brief you
+  worked to: standing instructions, constraints, definition of done.
+- `## Session State` — copy it from the session-state section of your system
+  prompt: mode, current state, done marks as `- <id> — <evidence>`, the
+  transition path, and whether this handoff keeps the state or routes (with
+  the tentative next state). Omit it when session states are not in use.
+- `## Context` — also state the verification state (what was tested or
+  checked, with the result) and approaches tried and rejected, each with why.
+- `## Key Facts` — exact identifiers, paths, versions, commands, numbers and
+  hard-won constraints the next session must not rediscover.
+- `## Git State` — per repo add `Checkout:` (main checkout, or linked worktree
+  of the main path — from `git rev-parse --git-common-dir`), ahead/behind from
+  `git status -sb`, and `PR:` from `gh pr view` where available. Drop any
+  line you cannot determine.
+- `## In-Flight` — unfinished work (half-applied edits, running processes,
+  pending reviews, uncommitted experiments) with how to resume or clean it up.
+- `## Open Questions` — unresolved questions, who decides, and the default
+  assumed.
+- `## Suggested Skills` — list only skills the next session's state checklist
+  does not already load.
 
 ### `## Document Files` — compute the list yourself
 
@@ -123,7 +168,7 @@ Non-negotiable rules:
 
 - **Purpose**: stage the `/continue` command that launches the new session.
   It is the LAST step — call it with the filled template as
-  `{"document": …}` (## Context through ## Next Task, full text inline;
+  `{"document": …}` (first section through ## Next Task, full text inline;
   nothing is written to disk).
 - **Validate-first**: it rejects the document (isError result) if
   `## Next Task` is missing or empty. Fix the document text and re-call with
