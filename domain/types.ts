@@ -164,6 +164,13 @@ export interface HandoffSettings {
 	 * and the defaults stay active. Absent = defaults active.
 	 */
 	skipTools?: string[];
+
+	/**
+	 * Context-guard block (`handoff.contextGuard`), kept `unknown` because
+	 * `resolveGuardConfig` (domain/context-guard.ts) validates each key and
+	 * falls back to its default.
+	 */
+	contextGuard?: unknown;
 }
 
 export interface ContextUsage {

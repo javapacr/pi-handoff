@@ -33,6 +33,7 @@ import { join, relative, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { register } from "node:module";
+import { runGuardSmoke } from "./guard-smoke";
 register("./hooks.mjs", import.meta.url);
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
@@ -202,6 +203,9 @@ function snapshotDiff(
 // Deterministic terminal strategy: no multiplexer in the harness.
 delete process.env.TMUX;
 delete process.env.HERDR_ENV;
+// A pi-subagents child registers no context guard, which would break the exact
+// hook/bus lists below when the suite runs inside a child.
+delete process.env.PI_SUBAGENT_CHILD;
 
 function makeMockPi() {
 	const commands = new Map();
@@ -494,9 +498,20 @@ check(
 	);
 }
 check(
-	"api hooks: session_start + agent_settled (auto-submit NOT on agent_end) + session_shutdown",
+	"api hooks: handoff's session_start + agent_settled (auto-submit NOT on agent_end) + session_shutdown, plus the context guard's compaction + turn_end hooks",
 	JSON.stringify(s.apiOn.map(([e]) => e).sort()) ===
-		JSON.stringify(["agent_settled", "session_shutdown", "session_start"]),
+		JSON.stringify([
+			"agent_settled",
+			"agent_settled",
+			"session_before_compact",
+			"session_compact",
+			"session_compact_failed",
+			"session_shutdown",
+			"session_shutdown",
+			"session_start",
+			"session_start",
+			"turn_end",
+		]),
 	JSON.stringify(s.apiOn.map(([e]) => e)),
 );
 {
@@ -517,11 +532,45 @@ check(
 	);
 }
 check(
-	"bus listeners: tui_filled_handoff ONLY (dead tui_handoff_completed listener deleted)",
+	"bus listeners: tui_filled_handoff + the context guard's channels (dead tui_handoff_completed listener deleted)",
 	JSON.stringify(s.eventsOn.map(([c]) => c)) ===
-		JSON.stringify(["tui_filled_handoff"]),
+		JSON.stringify([
+			"tui_filled_handoff",
+			"session-states:role",
+			"session-states:state",
+			"tui_filled_handoff",
+			"handoff_command_start",
+			"handoff_command_complete",
+		]),
 	JSON.stringify(s.eventsOn.map(([c]) => c)),
 );
+{
+	// End to end through the extension entry: `handoff.contextGuard.enabled:
+	// false` leaves only handoff's own hooks and bus channel.
+	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
+	try {
+		process.env.PI_CODING_AGENT_DIR = scratchDir("pih-guard-off-", {
+			handoff: { contextGuard: { enabled: false } },
+		});
+		const off = makeMockPi();
+		handoffExtension(off.pi);
+		const hooks = off.apiOn.map(([e]) => e).sort();
+		const channels = off.eventsOn.map(([c]) => c);
+		check(
+			"[guard-off-disabled] enabled:false via settings.json → no turn_end/session_compact* hooks, only handoff's own bus channel",
+			JSON.stringify(hooks) ===
+				JSON.stringify([
+					"agent_settled",
+					"session_shutdown",
+					"session_start",
+				]) && JSON.stringify(channels) === JSON.stringify(["tui_filled_handoff"]),
+			JSON.stringify({ hooks, channels }),
+		);
+	} finally {
+		if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
+	}
+}
 {
 	const { HANDOFF_CHANNELS } = await import(
 		join(repo, "infrastructure/event-channels.ts")
@@ -3931,6 +3980,9 @@ console.log("W2 template v3 and detached block:");
 		);
 	}
 }
+
+console.log("context guard:");
+await runGuardSmoke({ repo, check });
 
 console.log(
 	failures === 0 ? "\nALL SMOKE CHECKS PASSED" : `\n${failures} FAILURES`,

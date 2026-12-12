@@ -12,6 +12,13 @@
 export const SESSION_STATES_PREFIX = "session-states:";
 export const SESSION_STATES_EVENT_VERSION = 1;
 
+/**
+ * pi-session-states persists its role under this customType without a `kind`
+ * (`{v:1, role, source}`). It is not a state event, so replay skips it rather
+ * than reading the missing `kind` as schema drift.
+ */
+const SESSION_STATES_ROLE_CUSTOM_TYPE = `${SESSION_STATES_PREFIX}role`;
+
 export type SessionStatesWho = "flag" | "agent" | "user";
 
 type SessionStatesMode = "unset" | "active" | "dormant" | "off";
@@ -82,6 +89,7 @@ function eventOf(entry: unknown): Record<string, unknown> | "drift" | null {
 	const customType = entry.customType;
 	if (typeof customType !== "string") return null;
 	if (!customType.startsWith(SESSION_STATES_PREFIX)) return null;
+	if (customType === SESSION_STATES_ROLE_CUSTOM_TYPE) return null;
 
 	const data = entry.data;
 	if (!isRecord(data) || data.v !== SESSION_STATES_EVENT_VERSION) return "drift";
@@ -145,7 +153,9 @@ function reduce(
  * Replay the session-states v1 events found in a branch. Only `type:"custom"`
  * entries whose customType starts with `session-states:` count; the
  * `custom_message` entries upstream also writes are ignored. One malformed
- * counted entry refuses the whole replay (`drift`).
+ * counted entry refuses the whole replay (`drift`). Exception: the kind-less
+ * `session-states:role` entry (pi-session-states' role marker) is skipped, not
+ * counted, so it never drifts a replay.
  */
 export function replaySessionStates(
 	entries: readonly unknown[],

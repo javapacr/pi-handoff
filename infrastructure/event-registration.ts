@@ -45,7 +45,7 @@ const AUTO_SUBMIT_DELAY_MS = 200;
  * 180s, not 30s: a listener on `handoff_tool_start` may queue a followUp
  * turn that runs before the run settles.
  */
-const PENDING_FLAG_TIMEOUT_MS = 180_000;
+export const PENDING_FLAG_TIMEOUT_MS = 180_000;
 
 /**
  * Terminal context captured at tui_filled_handoff emit time. When non-null,
