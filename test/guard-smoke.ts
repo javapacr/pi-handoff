@@ -164,7 +164,7 @@ export async function runGuardSmoke({
 			sessionManager: {
 				getEntries: () => entries,
 				getBranch: () => opts.branch ?? [],
-				getSessionId: () => "guard-session",
+				getSessionId: () => "S1",
 			},
 			ui: {
 				notify: (text: string, level: string) => {
@@ -975,6 +975,273 @@ export async function runGuardSmoke({
 				buildNudgeMessage(100_500, "build").includes("about 101k tokens") &&
 				buildNudgeMessage(1, "build").includes("`build`"),
 		);
+	}
+
+	// ── W2 idle sources ──
+	{
+		const JOB_KEY = Symbol.for("pi-background-job.runtime");
+		const globals = globalThis as Record<symbol, unknown>;
+		const savedRuntime = globals[JOB_KEY];
+		const SUB_STARTED = "subagent:async-started";
+		const SUB_COMPLETE = "subagent:async-complete";
+
+		/** Fresh env past its baseline read; the job global is set (or deleted) first. */
+		function armed(runtime?: unknown) {
+			if (runtime === undefined) delete globals[JOB_KEY];
+			else globals[JOB_KEY] = runtime;
+			const env = makeEnv();
+			env.start();
+			env.turnEnd(40_000);
+			return env;
+		}
+		const jobEntry = (over: Record<string, unknown> = {}, top = {}) => ({
+			job: {
+				name: "j",
+				command: "sleep 99",
+				pid: 1,
+				pgid: 1,
+				log: "/dev/null",
+				cwd: "/",
+				ownerPid: 2,
+				startedAt: 0,
+				watch: "lines",
+				sessionId: "S1",
+				...over,
+			},
+			events: 0,
+			exited: false,
+			...top,
+		});
+		const liveOf = (entry: unknown) => ({ live: new Map([[1, entry]]) });
+		const quiet = (env: Env) => env.sent.length === 0 && env.notices.length === 0;
+		const attempt = (fn: () => void): unknown => {
+			try {
+				fn();
+				return null;
+			} catch (e) {
+				return e;
+			}
+		};
+
+		try {
+			{
+				const env = armed();
+				env.emit(SUB_STARTED, {
+					id: "r1",
+					mode: "single",
+					sessionId: "some-other-format-id",
+				});
+				env.settle(130_000);
+				const held = quiet(env);
+				env.emit(SUB_COMPLETE, { runId: "r1" });
+				env.settle(130_000);
+				check(
+					"[guard-sub-hold] an open async run holds the nudge; its complete releases it",
+					held && env.sent.length === 1,
+					JSON.stringify({ held, sent: env.sent.length }),
+				);
+			}
+			{
+				const env = armed();
+				for (const id of ["r1", "r2", "r3", "r4"])
+					env.emit(SUB_STARTED, { id, mode: "single" });
+				env.settle(130_000);
+				const held = quiet(env);
+				env.emit(SUB_COMPLETE, { runId: "r1", success: false });
+				env.emit(SUB_COMPLETE, { runId: "r2", interrupted: true });
+				env.settle(130_000);
+				const partial = quiet(env);
+				env.emit(SUB_COMPLETE, { id: "r3", runId: "r3", state: "failed" });
+				env.settle(130_000);
+				const stillR4 = quiet(env);
+				env.emit(SUB_COMPLETE, { id: "other", runId: "r4" });
+				env.settle(130_000);
+				check(
+					"[guard-sub-fail] failed and interrupted completes release their runs; runId wins over id",
+					held && partial && stillR4 && env.sent.length === 1,
+					JSON.stringify({ held, partial, sent: env.sent.length }),
+				);
+			}
+			{
+				delete globals[JOB_KEY];
+				const entries: any[] = [];
+				const first = makeEnv({ entries });
+				first.start();
+				first.turnEnd(40_000);
+				first.emit(SUB_STARTED, { id: "r1" });
+				first.settle(130_000);
+				const held = quiet(first);
+				first.run("session_shutdown", { reason: "reload" });
+				const second = makeEnv({ entries });
+				second.start();
+				second.turnEnd(40_000);
+				second.settle(130_000);
+				check(
+					"[guard-sub-reload] a re-registered guard starts with no open runs and nudges",
+					held && second.sent.length === 1,
+					JSON.stringify({ held, sent: second.sent.length }),
+				);
+			}
+			{
+				const env = armed();
+				env.emit(SUB_STARTED, { id: "w1", mode: "workflow" });
+				env.settle(130_000);
+				const threw = attempt(() =>
+					env.emit(SUB_COMPLETE, { id: "w1", runId: "w1", mode: "workflow" }),
+				);
+				check(
+					"[guard-sub-workflow] a workflow coordinator does not hold; its complete throws nothing",
+					threw === null && env.sent.length === 1,
+					String(threw),
+				);
+			}
+			{
+				const env = armed();
+				const threw = attempt(() => {
+					env.emit(SUB_STARTED, null);
+					env.emit(SUB_STARTED, {});
+					env.emit(SUB_STARTED, { id: 5 });
+					env.emit(SUB_STARTED, { mode: "workflow" });
+				});
+				env.settle(130_000);
+				check(
+					"[guard-sub-unknown] malformed starts throw nothing and hold nothing",
+					threw === null && env.sent.length === 1,
+					String(threw),
+				);
+			}
+			{
+				const env = armed();
+				const threw = attempt(() => {
+					env.emit(SUB_COMPLETE, { runId: "nope" });
+					env.emit(SUB_COMPLETE, {});
+					env.emit(SUB_COMPLETE, { runId: 5 });
+					env.emit(SUB_COMPLETE, null);
+				});
+				env.emit(SUB_STARTED, { id: "r2" });
+				env.settle(130_000);
+				const held = quiet(env);
+				env.emit(SUB_COMPLETE, { runId: "r2" });
+				env.settle(130_000);
+				check(
+					"[guard-sub-unknown] unknown or malformed completes are ignored; a later run holds and releases",
+					threw === null && held && env.sent.length === 1,
+					String(threw),
+				);
+			}
+			{
+				const env = armed(liveOf(jobEntry()));
+				env.settle(130_000);
+				const held = quiet(env);
+				globals[JOB_KEY] = { live: new Map() };
+				env.settle(130_000);
+				check(
+					"[guard-job-hold] a live job of this session holds the nudge",
+					held && env.sent.length === 1,
+					JSON.stringify({ held, sent: env.sent.length }),
+				);
+			}
+			{
+				const env = armed(liveOf(jobEntry({ sessionId: "S2" })));
+				env.settle(130_000);
+				check(
+					"[guard-job-other] a job of another session does not hold",
+					env.sent.length === 1,
+				);
+			}
+			{
+				const env = armed(liveOf(jobEntry({}, { exited: true })));
+				env.settle(130_000);
+				check(
+					"[guard-job-exited] an exited job does not hold",
+					env.sent.length === 1,
+				);
+			}
+			{
+				const noSession = jobEntry();
+				delete (noSession.job as Record<string, unknown>).sessionId;
+				const env = armed(liveOf(noSession));
+				env.settle(130_000);
+				check(
+					"[guard-job-other] a job without a sessionId does not hold",
+					env.sent.length === 1,
+				);
+			}
+			{
+				const env = armed(
+					liveOf(jobEntry({ command: "node watch-downstream --lead x" })),
+				);
+				env.settle(130_000);
+				check(
+					"[guard-job-watcher] a watch-downstream job does not hold",
+					env.sent.length === 1,
+				);
+				const mixed = armed({
+					live: new Map([
+						[1, jobEntry({ command: "node watch-downstream --lead x" })],
+						[2, jobEntry({ pid: 2 })],
+					]),
+				});
+				mixed.settle(130_000);
+				check(
+					"[guard-job-watcher] a watcher job beside a normal job of this session still holds",
+					quiet(mixed),
+				);
+			}
+			{
+				globals[JOB_KEY] = liveOf(
+					jobEntry({ command: "node watch-downstream --lead x" }),
+				);
+				const env = makeEnv({
+					session: { role: "manager", state: "wait", mode: "active" },
+				});
+				env.start();
+				env.turnEnd(40_000);
+				env.emit("subagent:jobs-changed", { version: 1 });
+				env.settle(130_000);
+				check(
+					"[guard-watcher-inproc] a manager with only a watcher job and non-start subagent bus noise nudges once",
+					env.sent.length === 1 && env.appended.length === 1,
+					JSON.stringify(env.sent.length),
+				);
+			}
+			{
+				const shapes: Array<[string, unknown]> = [
+					["no global", undefined],
+					["empty object", {}],
+					["live a plain object", { live: { 1: jobEntry() } }],
+					["entry without job", liveOf({ events: 0, exited: false })],
+					["null entry", liveOf(null)],
+				];
+				const bad = shapes.filter(([, runtime]) => {
+					const env = armed(runtime);
+					env.settle(130_000);
+					return env.sent.length !== 1;
+				});
+				check(
+					"[guard-job-unknown] an absent or unrecognised job map counts 0",
+					bad.length === 0,
+					JSON.stringify(bad.map(([name]) => name)),
+				);
+			}
+			{
+				const env = armed();
+				const intercom = [...env.busHandlers.keys()].filter(
+					(ch) => ch.startsWith("intercom") || ch.startsWith("pi-intercom"),
+				);
+				env.emit("pi-intercom:detach-request", {});
+				env.emit("intercom:session-identity", {});
+				env.settle(130_000);
+				check(
+					"[guard-intercom-idle] no intercom channel is subscribed; the guard nudges",
+					intercom.length === 0 && env.sent.length === 1,
+					JSON.stringify(intercom),
+				);
+			}
+		} finally {
+			if (savedRuntime === undefined) delete globals[JOB_KEY];
+			else globals[JOB_KEY] = savedRuntime;
+		}
 	}
 
 	// ── lifecycle ──
