@@ -1026,7 +1026,11 @@ export async function runGuardSmoke({
 		try {
 			{
 				const env = armed();
-				env.emit(SUB_STARTED, { id: "r1", mode: "single" });
+				env.emit(SUB_STARTED, {
+					id: "r1",
+					mode: "single",
+					sessionId: "some-other-format-id",
+				});
 				env.settle(130_000);
 				const held = quiet(env);
 				env.emit(SUB_COMPLETE, { runId: "r1" });
@@ -1039,7 +1043,7 @@ export async function runGuardSmoke({
 			}
 			{
 				const env = armed();
-				for (const id of ["r1", "r2", "r3"])
+				for (const id of ["r1", "r2", "r3", "r4"])
 					env.emit(SUB_STARTED, { id, mode: "single" });
 				env.settle(130_000);
 				const held = quiet(env);
@@ -1049,9 +1053,12 @@ export async function runGuardSmoke({
 				const partial = quiet(env);
 				env.emit(SUB_COMPLETE, { id: "r3", runId: "r3", state: "failed" });
 				env.settle(130_000);
+				const stillR4 = quiet(env);
+				env.emit(SUB_COMPLETE, { id: "other", runId: "r4" });
+				env.settle(130_000);
 				check(
-					"[guard-sub-fail] failed and interrupted completes release their runs",
-					held && partial && env.sent.length === 1,
+					"[guard-sub-fail] failed and interrupted completes release their runs; runId wins over id",
+					held && partial && stillR4 && env.sent.length === 1,
 					JSON.stringify({ held, partial, sent: env.sent.length }),
 				);
 			}
@@ -1064,6 +1071,7 @@ export async function runGuardSmoke({
 				first.emit(SUB_STARTED, { id: "r1" });
 				first.settle(130_000);
 				const held = quiet(first);
+				first.run("session_shutdown", { reason: "reload" });
 				const second = makeEnv({ entries });
 				second.start();
 				second.turnEnd(40_000);
@@ -1083,6 +1091,21 @@ export async function runGuardSmoke({
 				);
 				check(
 					"[guard-sub-workflow] a workflow coordinator does not hold; its complete throws nothing",
+					threw === null && env.sent.length === 1,
+					String(threw),
+				);
+			}
+			{
+				const env = armed();
+				const threw = attempt(() => {
+					env.emit(SUB_STARTED, null);
+					env.emit(SUB_STARTED, {});
+					env.emit(SUB_STARTED, { id: 5 });
+					env.emit(SUB_STARTED, { mode: "workflow" });
+				});
+				env.settle(130_000);
+				check(
+					"[guard-sub-unknown] malformed starts throw nothing and hold nothing",
 					threw === null && env.sent.length === 1,
 					String(threw),
 				);
@@ -1135,6 +1158,16 @@ export async function runGuardSmoke({
 				);
 			}
 			{
+				const noSession = jobEntry();
+				delete (noSession.job as Record<string, unknown>).sessionId;
+				const env = armed(liveOf(noSession));
+				env.settle(130_000);
+				check(
+					"[guard-job-other] a job without a sessionId does not hold",
+					env.sent.length === 1,
+				);
+			}
+			{
 				const env = armed(
 					liveOf(jobEntry({ command: "node watch-downstream --lead x" })),
 				);
@@ -1143,13 +1176,33 @@ export async function runGuardSmoke({
 					"[guard-job-watcher] a watch-downstream job does not hold",
 					env.sent.length === 1,
 				);
+				const mixed = armed({
+					live: new Map([
+						[1, jobEntry({ command: "node watch-downstream --lead x" })],
+						[2, jobEntry({ pid: 2 })],
+					]),
+				});
+				mixed.settle(130_000);
+				check(
+					"[guard-job-watcher] a watcher job beside a normal job of this session still holds",
+					quiet(mixed),
+				);
 			}
 			{
-				const env = armed({ live: new Map() });
+				globals[JOB_KEY] = liveOf(
+					jobEntry({ command: "node watch-downstream --lead x" }),
+				);
+				const env = makeEnv({
+					session: { role: "manager", state: "wait", mode: "active" },
+				});
+				env.start();
+				env.turnEnd(40_000);
+				env.emit("subagent:jobs-changed", { version: 1 });
 				env.settle(130_000);
 				check(
-					"[guard-watcher-inproc] with no job and no run (in-process watcher only) a manager nudges",
-					env.sent.length === 1,
+					"[guard-watcher-inproc] a manager with only a watcher job and non-start subagent bus noise nudges once",
+					env.sent.length === 1 && env.appended.length === 1,
+					JSON.stringify(env.sent.length),
 				);
 			}
 			{
@@ -1176,6 +1229,8 @@ export async function runGuardSmoke({
 				const intercom = [...env.busHandlers.keys()].filter(
 					(ch) => ch.startsWith("intercom") || ch.startsWith("pi-intercom"),
 				);
+				env.emit("pi-intercom:detach-request", {});
+				env.emit("intercom:session-identity", {});
 				env.settle(130_000);
 				check(
 					"[guard-intercom-idle] no intercom channel is subscribed; the guard nudges",
