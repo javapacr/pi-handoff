@@ -17,7 +17,8 @@ One file per item in [backlog/](backlog/). This index is the status board — up
 | [pi-cache-window — idle prompt-cache countdown + cold-resume advisor](backlog/pi-cache-window.md) | planned 2026-09-11 — parked by owner |
 | [Detached payload size — does the cold path still earn its keep?](backlog/detached-payload-size.md) | parked 2026-09-13 |
 | [No-doc rehaul — filled template injected directly, no document files](design/2026-09-13-no-doc-rehaul.md) | DONE 2026-09-13 (live direction; W1 `97418d9`, W2 `d846274`) |
-| [Handoff keeps the session state unless you route; no closing Phase Adherence](design/2026-11-16-handoff-session-state-carry.md) | W1 merged 2026-11-16 (issue #7, #9); W2 template v3 + detached session-state block implemented 2026-11-16 (issue #8, unmerged) |
+| [Handoff keeps the session state unless you route; no closing Phase Adherence](design/2026-11-16-handoff-session-state-carry.md) | DONE 2026-12-13 (W1 issue #7, #9; W2 template v3 + detached session-state block issue #8, `b77a716`, 0.2.0) |
+| [Idle-gated context guard — one handoff nudge for managers and leads at high context](design/2026-12-13-idle-context-guard.md) | DONE 2026-12-13 (epic #10, 0.3.0; W1 #11, W2 #12, W3 #13, W4 #14) |
 | [Cost tracking for summarization — `cost.jsonl`](backlog/cost-tracking-cost-jsonl.md) | parked 2026-09-02 |
 | [In-session handoff mode — `handoff.type: "in-session"`](backlog/in-session-handoff-mode.md) | superseded 2026-09-12 |
 

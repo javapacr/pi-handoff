@@ -1,7 +1,7 @@
 # Design — handoff carries the session state (keep / route), no closing Phase Adherence
 
 **Date:** 2026-11-16 · **Issue:** javapacr/pi-handoff #7 (epic #6) · **Story:** W1
-**Status:** W1 merged; W2 (template v3, detached block) implemented in its branch, not yet merged.
+**Status:** W1 and W2 merged (W2 template v3 + detached block in `b77a716`, 0.2.0).
 **Pinned upstream:** pi-session-states `515187b` (`515187bc0608f9d1f1c92bd90cb2e6865df4cb7e`, the installed copy live sessions load).
 
 A handoff with no goal resumes the new session in the old session's session state, with its done checklist marks and evidence carried over. A goal, `--route`, or a different `nextState` routes through classify instead. The new session's first message states what pi-handoff seeded. The closing canonical `## Phase Adherence` is gone.
