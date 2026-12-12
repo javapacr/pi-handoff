@@ -1112,6 +1112,24 @@ export async function runGuardSmoke({
 			}),
 		);
 
+		const openRun = makeEnv({ branch: branchOf(3) });
+		openRun.start();
+		openRun.turnEnd(40_000);
+		openRun.emit("subagent:async-started", { id: "r1" });
+		openRun.settle(130_000);
+		const heldOpenRun = quiet(openRun);
+		openRun.emit("subagent:async-complete", { runId: "r1" });
+		openRun.settle(130_000);
+		check(
+			"[guard-cool-gated] an open async run holds the cooldown; its complete → exactly one cooldown entry",
+			heldOpenRun &&
+				openRun.appended.length === 1 &&
+				openRun.appended[0].data.outcome === "cooldown" &&
+				openRun.notices.length === 1 &&
+				openRun.sent.length === 0,
+			JSON.stringify(openRun.appended),
+		);
+
 		const settings = (cooldownTurns: number) => ({
 			contextGuard: { cooldownTurns },
 		});
@@ -1138,7 +1156,11 @@ export async function runGuardSmoke({
 			turnsSinceOrigin([assistant, assistant, origin, assistant]) === 1 &&
 				turnsSinceOrigin([origin, assistant, origin2, assistant]) === 2 &&
 				turnsSinceOrigin([assistant, userMsg]) === null &&
-				turnsSinceOrigin([]) === null,
+				turnsSinceOrigin([]) === null &&
+				turnsSinceOrigin([
+					{ type: "custom", customType: "handoff-origin", data: {} },
+					assistant,
+				]) === null,
 		);
 	}
 
