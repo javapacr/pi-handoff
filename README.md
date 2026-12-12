@@ -149,6 +149,9 @@ Add an optional `handoff` block to your pi profile's `settings.json` (under `$AG
 | `effort` | `string` | — | Thinking level for `/handoff` generation (`"low"`, `"medium"`, `"high"`). Maps natively on Bedrock and OpenAI-compatible providers (zai/deepseek/openai); **unmapped on direct-Anthropic models** — see [docs/backlog/effort-anthropic-direct.md](docs/backlog/effort-anthropic-direct.md). |
 | `skipTools` | `string[]` | mempalace diary + reconnect, Jira assign/update | Glob patterns (`*` = zero-or-more chars) for tool calls to **stub out** of the serialized conversation before generation — post-hoc re-encodings and mutation receipts, not context. Matched against tool-call and tool-result names; a user list **replaces** the defaults; `[]` disables; malformed values are ignored with a warning. Note: repo discovery reads the filtered text, so patterns matching path-carrying tools narrow git-repo discovery accordingly. |
 | `terminal` | `"tmux"` \| `"herdr"` | auto-detect | Which terminal multiplexer to use for auto-submit. When omitted, auto-detects from environment. |
+| `contextGuard.enabled` | `boolean` | `true` | Turns the [context guard](#context-guard) on or off. |
+| `contextGuard.tokens` | `number` (> 0) | `100000` | Context size (tokens) at which the guard may nudge. |
+| `contextGuard.growthMargin` | `number` (≥ 0) | `20000` | Tokens the context must grow past its first measurement in the session before a nudge. |
 
 All `handoff` settings are read once at extension startup — changing any of them requires a session restart.
 
@@ -195,6 +198,19 @@ When the old session runs under [pi-session-states](https://github.com/javapacr/
 Only leading exact `--keep-state` / `--route` tokens are flags; everything after them is the goal. Passing both refuses the launch. `nextState` is not checked against any state list (pi-handoff loads no state config). Nudge, window and dormant history never carries; an `off` session hands off as `off`; `dormant`/`unset` sessions seed nothing; entries pi-handoff cannot recognize are not carried at all.
 
 The first message's second line states what was seeded: `Session state: kept build (2 marks carried)`, `kept off`, `not carried — route`, `not carried — route to <state>`, `not carried — dormant`, `not carried — unset` or `not carried — unrecognized schema`. It reports what pi-handoff seeded, not what took effect. Design note: [docs/design/2026-11-16-handoff-session-state-carry.md](docs/design/2026-11-16-handoff-session-state-carry.md).
+
+### Context guard
+
+A manager or lead whose context passes `handoff.contextGuard.tokens` is told once, while idle, to hand off and keep its current state. The nudge is an agent message (it starts a turn) plus a UI notice; it is delivered only when the agent run settles (`agent_settled`). It asks the agent to load the pi-handoff skill, call `continue` without `nextState`, and write a `## Next Task` that re-enters the same state and WAITs instead of re-dispatching work already in flight. `cooldownTurns` is parsed but not used yet.
+
+Settings: `enabled`, `tokens` and `growthMargin` (table above). An invalid value falls back to its default.
+
+The guard nudges only when all of these hold:
+
+- **Role.** The role must be manager or lead, the session-states mode `active` with a state name, and the session interactive (`ctx.hasUI`). The role comes from [pi-session-states](https://github.com/javapacr/pi-session-states): its `session-states:role` / `session-states:state` events, a `session-states:query` at session start, and the `session-states:role` entry on resume. With no role emitted the guard stays off. When a manager or lead has the guard off, the `handoff-guard` status line names the role and mode (`guard off — role lead, mode dormant`); other roles and no role show nothing. It registers nothing under `PI_SUBAGENT_CHILD` or with `enabled: false`.
+- **Not mid-handoff.** No nudge while continue is staged (the `continue` tool staged `/continue`), a `/handoff` or `/continue` command runs, the editor holds a pending `/continue`, compaction is running (a compaction with no completion event stops counting after 5 minutes), or the agent is streaming or has queued messages.
+- **Growth.** The first context reading of a session sets a baseline and never nudges; the context must reach `tokens` and at least baseline + `growthMargin`. A session that starts near the threshold therefore waits for growth. A reloaded session re-baselines.
+- **Once per session.** After a nudge the guard writes a `handoff-guard` entry. Every session entry is checked, not just the current branch, so reload, resume and branching to a point before the nudge stay silent. Limit: a fork into a new session file before the nudge can nudge again, because the new file does not hold the entry.
 
 ### Lifecycle events
 

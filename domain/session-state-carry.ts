@@ -12,6 +12,13 @@
 export const SESSION_STATES_PREFIX = "session-states:";
 export const SESSION_STATES_EVENT_VERSION = 1;
 
+/**
+ * pi-session-states persists its role under this customType without a `kind`
+ * (`{v:1, role, source}`). It is not a state event, so replay skips it rather
+ * than reading the missing `kind` as schema drift.
+ */
+const SESSION_STATES_ROLE_CUSTOM_TYPE = `${SESSION_STATES_PREFIX}role`;
+
 export type SessionStatesWho = "flag" | "agent" | "user";
 
 type SessionStatesMode = "unset" | "active" | "dormant" | "off";
@@ -82,6 +89,7 @@ function eventOf(entry: unknown): Record<string, unknown> | "drift" | null {
 	const customType = entry.customType;
 	if (typeof customType !== "string") return null;
 	if (!customType.startsWith(SESSION_STATES_PREFIX)) return null;
+	if (customType === SESSION_STATES_ROLE_CUSTOM_TYPE) return null;
 
 	const data = entry.data;
 	if (!isRecord(data) || data.v !== SESSION_STATES_EVENT_VERSION) return "drift";

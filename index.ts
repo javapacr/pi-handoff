@@ -23,6 +23,7 @@ import { registerContinueTool } from "./tools/continue";
 import { registerHandoffCommandDetached } from "./commands/handoff";
 import { registerContinueCommand } from "./commands/continue";
 import { registerHandoffEvents } from "./infrastructure/event-registration";
+import { registerContextGuard } from "./infrastructure/context-guard";
 
 export default function handoffExtension(pi: ExtensionAPI): void {
  registerHandoffEvents(pi);
@@ -31,6 +32,7 @@ export default function handoffExtension(pi: ExtensionAPI): void {
  // /continue instead of replacing the session. All three surfaces register
  // unconditionally — `handoff.type` no longer selects a registration path.
  const settings = loadHandoffSettings();
+ registerContextGuard(pi, settings);
  registerHandoffCommandDetached(pi, settings);
  registerContinueCommand(pi);
  registerContinueTool(pi);
