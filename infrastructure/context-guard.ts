@@ -5,7 +5,9 @@
  * Registers nothing when `handoff.contextGuard.enabled` is false or the
  * process is a pi-subagents child (PI_SUBAGENT_CHILD). The nudge is delivered
  * only on `agent_settled`, after every gate passes, in this order: persist the
- * `handoff-guard` entry, notify the UI, send the agent message.
+ * `handoff-guard` entry, notify the UI, send the agent message. A session
+ * handed off fewer than `cooldownTurns` assistant turns ago gets the entry and
+ * a notice instead, and no message.
  */
 
 import type {
@@ -15,6 +17,7 @@ import type {
 import {
 	buildNudgeMessage,
 	buildNudgeNotice,
+	COOLDOWN_NOTICE,
 	decideNudge,
 	GUARD_CUSTOM_TYPE,
 	GUARD_STATUS_KEY,
@@ -24,6 +27,7 @@ import {
 	readRoleEvent,
 	readStateEvent,
 	resolveGuardConfig,
+	turnsSinceOrigin,
 	type GuardRoleState,
 } from "../domain/context-guard";
 import { replaySessionStates } from "../domain/session-state-carry";
@@ -246,10 +250,22 @@ export function registerContextGuard(
 			commandRunning: runtime.commandRunning,
 			continuePending: editorHoldsContinue(ctx),
 			compacting: isCompacting(),
+			turnsSinceOrigin: turnsSinceOrigin(ctx.sessionManager.getBranch()),
 			streaming: !ctx.isIdle() || ctx.hasPendingMessages(),
 			openWork: runTracker ? openWorkCount(ctx, runTracker) : 0,
 		});
-		if (!decision.nudge) return;
+		if (!decision.nudge) {
+			if (decision.reason === "cooldown") {
+				pi.appendEntry(GUARD_CUSTOM_TYPE, {
+					v: 1,
+					outcome: "cooldown",
+					tokens: decision.tokens,
+					at: Date.now(),
+				});
+				ctx.ui.notify(COOLDOWN_NOTICE, "info");
+			}
+			return;
+		}
 
 		pi.appendEntry(GUARD_CUSTOM_TYPE, {
 			v: 1,

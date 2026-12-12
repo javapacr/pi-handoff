@@ -11,6 +11,7 @@
 export const GUARD_CUSTOM_TYPE = "handoff-guard";
 export const GUARD_STATUS_KEY = "handoff-guard";
 
+const HANDOFF_ORIGIN_CUSTOM_TYPE = "handoff-origin";
 const ROLE_ENTRY_CUSTOM_TYPE = "session-states:role";
 const ROLE_ENTRY_VERSION = 1;
 const GUARD_ROLES: ReadonlySet<string> = new Set(["manager", "lead"]);
@@ -22,7 +23,7 @@ export interface ContextGuardConfig {
 	tokens: number;
 	/** Required growth over the first measurement before a nudge. */
 	growthMargin: number;
-	/** Reserved for the post-handoff cooldown; parsed, not yet used. */
+	/** A handed-off session with fewer assistant turns than this gets a notice, not a nudge. */
 	cooldownTurns: number;
 }
 
@@ -127,6 +128,28 @@ export function hasGuardEntry(entries: readonly unknown[]): boolean {
 	);
 }
 
+/**
+ * Assistant messages after the first `handoff-origin` message entry on a
+ * branch; null when the branch has no origin (not a handed-off session).
+ */
+export function turnsSinceOrigin(branch: readonly unknown[]): number | null {
+	const originIndex = branch.findIndex(
+		(entry) =>
+			isRecord(entry) &&
+			entry.type === "message" &&
+			isRecord(entry.message) &&
+			entry.message.customType === HANDOFF_ORIGIN_CUSTOM_TYPE,
+	);
+	if (originIndex === -1) return null;
+	return branch.slice(originIndex + 1).filter(
+		(entry) =>
+			isRecord(entry) &&
+			entry.type === "message" &&
+			isRecord(entry.message) &&
+			entry.message.role === "assistant",
+	).length;
+}
+
 function isGuardRole(role: string | null): role is string {
 	return role !== null && GUARD_ROLES.has(role);
 }
@@ -184,6 +207,8 @@ export interface NudgeInput {
 	/** The editor holds a `/continue` to be submitted. */
 	continuePending: boolean;
 	compacting: boolean;
+	/** Assistant turns since `handoff-origin` on this branch; null when none. */
+	turnsSinceOrigin: number | null;
 	/** Agent not idle or messages queued. */
 	streaming: boolean;
 	/** Open async subagent runs / live background jobs. */
@@ -206,7 +231,8 @@ export type NudgeSkipReason =
 
 export type NudgeDecision =
 	| { nudge: true; tokens: number; state: string }
-	| { nudge: false; reason: NudgeSkipReason };
+	| { nudge: false; reason: NudgeSkipReason }
+	| { nudge: false; reason: "cooldown"; tokens: number };
 
 function skip(reason: NudgeSkipReason): NudgeDecision {
 	return { nudge: false, reason };
@@ -227,8 +253,16 @@ export function decideNudge(input: NudgeInput): NudgeDecision {
 	if (input.compacting) return skip("compacting");
 	if (input.streaming) return skip("streaming");
 	if (input.openWork > 0) return skip("open-work");
+	const turns = input.turnsSinceOrigin;
+	if (turns !== null && turns < config.cooldownTurns) {
+		return { nudge: false, reason: "cooldown", tokens };
+	}
 	return { nudge: true, tokens, state: roleState.state };
 }
+
+/** The UI notice for a handed-off session that would have been nudged. */
+export const COOLDOWN_NOTICE =
+	"Context is high, but this session was just handed off — no handoff suggested.";
 
 function roundedKiloTokens(tokens: number): number {
 	return Math.round(tokens / 1000);

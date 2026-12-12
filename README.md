@@ -152,6 +152,7 @@ Add an optional `handoff` block to your pi profile's `settings.json` (under `$AG
 | `contextGuard.enabled` | `boolean` | `true` | Turns the [context guard](#context-guard) on or off. |
 | `contextGuard.tokens` | `number` (> 0) | `100000` | Context size (tokens) at which the guard may nudge. |
 | `contextGuard.growthMargin` | `number` (≥ 0) | `20000` | Tokens the context must grow past its first measurement in the session before a nudge. |
+| `contextGuard.cooldownTurns` | `number` (≥ 0) | `10` | A handed-off session that would nudge within this many assistant turns of its `handoff-origin` gets a notice instead of a nudge. |
 
 All `handoff` settings are read once at extension startup — changing any of them requires a session restart.
 
@@ -201,9 +202,9 @@ The first message's second line states what was seeded: `Session state: kept bui
 
 ### Context guard
 
-A manager or lead whose context passes `handoff.contextGuard.tokens` is told once, while idle, to hand off and keep its current state. The nudge is an agent message (it starts a turn) plus a UI notice; it is delivered only when the agent run settles (`agent_settled`). It asks the agent to load the pi-handoff skill, call `continue` without `nextState`, and write a `## Next Task` that re-enters the same state and WAITs instead of re-dispatching work already in flight. `cooldownTurns` is parsed but not used yet.
+A manager or lead whose context passes `handoff.contextGuard.tokens` is told once, while idle, to hand off and keep its current state. The nudge is an agent message (it starts a turn) plus a UI notice; it is delivered only when the agent run settles (`agent_settled`). It asks the agent to load the pi-handoff skill, call `continue` without `nextState`, and write a `## Next Task` that re-enters the same state and WAITs instead of re-dispatching work already in flight.
 
-Settings: `enabled`, `tokens` and `growthMargin` (table above). An invalid value falls back to its default.
+Settings: `enabled`, `tokens`, `growthMargin` and `cooldownTurns` (table above; `cooldownTurns` defaults to 10). An invalid value falls back to its default.
 
 The guard nudges only when all of these hold:
 
@@ -211,6 +212,7 @@ The guard nudges only when all of these hold:
 - **Not mid-handoff.** No nudge while continue is staged (the `continue` tool staged `/continue`; a stage older than 3 minutes stops counting), a `/handoff` or `/continue` command runs, the editor holds a pending `/continue`, compaction is running (a compaction with no completion event stops counting after 5 minutes), or the agent is streaming or has queued messages.
 - **Growth.** The first context reading of a session sets a baseline and never nudges; the context must reach `tokens` and at least baseline + `growthMargin`. A session that starts near the threshold therefore waits for growth. A reloaded session re-baselines, and so does a completed compaction (the next reading becomes the new baseline), so a large resumed session that compacts can still nudge once it grows again.
 - **Once per session.** After a nudge the guard writes a `handoff-guard` entry. Every session entry is checked, not just the current branch, so reload, resume and branching to a point before the nudge stay silent. Limit: a fork into a new session file before the nudge can nudge again, because the new file does not hold the entry.
+- **Cooldown.** A session launched by a handoff (it holds a `handoff-origin` entry) that would nudge within `cooldownTurns` assistant turns of that entry gets one UI notice instead — "Context is high, but this session was just handed off — no handoff suggested." — plus a `handoff-guard` entry, and no agent message, so handoffs never chain. Turns are counted from the branch's entries, so a reload keeps the count. A session that got the cooldown notice is never nudged again.
 - **Idle.** Idle means no open async subagent run and no live background job of this session. Jobs whose command contains `watch-downstream`, and the in-process watcher, do not count. Intercom waits count as idle. Limits: reload resets the run count; foreground subagents are not tracked. A run that never reports completion holds the guard until reload.
 - **Limit: queued turns.** The busy check sees only the agent's own state and queue. A turn another extension queues from its own `agent_settled` handler is not seen, so the nudge can follow it.
 
