@@ -963,10 +963,21 @@ export async function runGuardSmoke({
 		};
 		const assistant = { type: "message", message: { role: "assistant" } };
 		const userMsg = { type: "message", message: { role: "user" } };
+		const sessionInfo = { type: "session_info", name: "handed off" };
+		const toolResult = { type: "message", message: { role: "toolResult" } };
+		const customMsg = {
+			type: "message",
+			message: { role: "custom", customType: "other" },
+		};
+		const roleCustom = roleEntry("lead");
+		/** A realistic handed-off branch: info before origin, noise between assistant turns. */
 		const branchOf = (turns: number) => [
+			sessionInfo,
 			origin,
+			roleCustom,
+			WAIT_TRANSITION,
 			userMsg,
-			...Array.from({ length: turns }, () => assistant),
+			...Array.from({ length: turns }, () => [assistant, toolResult, customMsg]).flat(),
 		];
 		const noMessage = (env: Env) =>
 			env.sent.length === 0 &&
@@ -984,8 +995,9 @@ export async function runGuardSmoke({
 				noMessage(env) &&
 				env.appended[0].customType === "handoff-guard" &&
 				env.appended[0].data.v === 1 &&
-				env.appended[0].data.tokens === 130_000,
-			JSON.stringify({ n: env.notices, a: env.appended, s: env.sent }),
+				env.appended[0].data.tokens === 130_000 &&
+				JSON.stringify(env.order) === JSON.stringify(["appendEntry", "notify"]),
+			JSON.stringify({ n: env.notices, a: env.appended, s: env.sent, o: env.order }),
 		);
 		env.settle(160_000);
 		env.settle(190_000);
@@ -1040,6 +1052,93 @@ export async function runGuardSmoke({
 				noMessage(nine) &&
 				nine.notices.length === 1,
 			JSON.stringify({ ten: ten.appended, nine: nine.appended }),
+		);
+
+		// cooldown sits after every other gate: nothing is written until a real would-nudge
+		const quiet = (e: Env) =>
+			e.appended.length === 0 && e.notices.length === 0 && e.sent.length === 0;
+		const below = makeEnv({ branch: branchOf(3) });
+		below.start();
+		below.turnEnd(40_000);
+		below.settle(90_000);
+		const noGrowth = makeEnv({ branch: branchOf(3) });
+		noGrowth.start();
+		noGrowth.turnEnd(95_000);
+		noGrowth.settle(105_000);
+		const notIdle = makeEnv({ branch: branchOf(3) });
+		notIdle.start();
+		notIdle.turnEnd(40_000);
+		notIdle.idle = false;
+		notIdle.settle(130_000);
+		const heldNotIdle = quiet(notIdle);
+		notIdle.idle = true;
+		notIdle.settle(130_000);
+		const staged = makeEnv({ branch: branchOf(3) });
+		staged.start();
+		staged.turnEnd(40_000);
+		staged.emit("tui_filled_handoff", {});
+		staged.settle(130_000);
+		const heldStaged = quiet(staged);
+		staged.emit("handoff_command_complete", { trigger: "continue" });
+		staged.settle(130_000);
+		const midHandoff = makeEnv({ branch: branchOf(3) });
+		midHandoff.start();
+		midHandoff.turnEnd(40_000);
+		midHandoff.emit("handoff_command_start", { trigger: "handoff" });
+		midHandoff.settle(130_000);
+		const heldMid = quiet(midHandoff);
+		midHandoff.emit("handoff_command_complete", { trigger: "handoff" });
+		midHandoff.settle(130_000);
+		check(
+			"[guard-cool-gated] a handed-off branch writes nothing below threshold, without growth, or while a gate holds; released → exactly one cooldown entry",
+			quiet(below) &&
+				quiet(noGrowth) &&
+				heldNotIdle &&
+				heldStaged &&
+				heldMid &&
+				[notIdle, staged, midHandoff].every(
+					(e) =>
+						e.appended.length === 1 &&
+						e.appended[0].data.outcome === "cooldown" &&
+						e.notices.length === 1 &&
+						e.sent.length === 0,
+				),
+			JSON.stringify({
+				below: below.appended,
+				noGrowth: noGrowth.appended,
+				notIdle: notIdle.appended,
+				staged: staged.appended,
+				midHandoff: midHandoff.appended,
+			}),
+		);
+
+		const settings = (cooldownTurns: number) => ({
+			contextGuard: { cooldownTurns },
+		});
+		const three3 = makeEnv({ branch: branchOf(3), settings: settings(3) });
+		fire(three3);
+		const two3 = makeEnv({ branch: branchOf(2), settings: settings(3) });
+		fire(two3);
+		const zero = makeEnv({ branch: branchOf(0), settings: settings(0) });
+		fire(zero);
+		check(
+			"[guard-cool-config] cooldownTurns from settings: 3 → 3 turns nudges, 2 cools down; 0 → 0 turns nudges",
+			three3.sent.length === 1 &&
+				three3.appended[0].data.outcome === "nudged" &&
+				noMessage(two3) &&
+				zero.sent.length === 1 &&
+				zero.appended[0].data.outcome === "nudged",
+			JSON.stringify({ a: three3.appended, b: two3.appended, c: zero.appended }),
+		);
+
+		const { turnsSinceOrigin } = guardDomain;
+		const origin2 = origin;
+		check(
+			"[guard-cool-count] turnsSinceOrigin counts assistant messages after the first origin; null without one",
+			turnsSinceOrigin([assistant, assistant, origin, assistant]) === 1 &&
+				turnsSinceOrigin([origin, assistant, origin2, assistant]) === 2 &&
+				turnsSinceOrigin([assistant, userMsg]) === null &&
+				turnsSinceOrigin([]) === null,
 		);
 	}
 
