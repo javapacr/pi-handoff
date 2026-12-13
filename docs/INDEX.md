@@ -1,6 +1,6 @@
 # pi-handoff docs index
 
-Cursor: `main @ 655a9b2` — the repo state this index describes (epic #6 merged, 0.2.0; epic #10 W1–W3 merged, W4 0.3.0 on its branch).
+Cursor: `main @ 8715735` — the repo state this index describes (epic #6 merged, 0.2.0; epic #10 W1–W4 merged, 0.3.0, proved GO and closed).
 
 Usage, config, and architecture live in [`../README.md`](../README.md); the shipped skill is [`../skills/pi-handoff/SKILL.md`](../skills/pi-handoff/SKILL.md).
 
