@@ -14,14 +14,19 @@
 #   3  guard.sh: N/A <why>             (model non-compliance, provider failure)
 #  69  guard.sh: not in a herdr pane
 #
-# <S> = lead. The lead role's session-states.json defines classify, lead,
-# orchestrate-plan, orchestrate-build and prove. `lead` is the one state the
-# nudge, `continue` and the stamp are all about: an idle lead between phases.
-# It has no shell check other than main-checkout, which the throwaway
-# `git init -b main` project satisfies; classify would route instead of idle.
+# The session launches in LAUNCH_STATE=lead (the lead role's session-states.json
+# defines classify, lead, orchestrate-plan, orchestrate-build and prove; its
+# only shell check, main-checkout, holds in the throwaway `git init -b main`
+# project). A lead routes on its own (lead -> orchestrate-plan, say) before it
+# goes idle, so <S> is not fixed: it is the state the old session was in when
+# the guard nudged (the `to` of the last session-states:transition before the
+# nudged entry), and it must be a state of the role file. A1-A4 then require
+# that same <S> in the nudge, the continue document, the new session's
+# transition and its stamp line: the handoff keeps the state it was idle in.
 set -u
 
-S=lead
+LAUNCH_STATE=lead
+S=""
 MODEL=anthropic/claude-haiku-5-5
 PROMPT='Read notes.txt, then reply ok.'
 ROLE_FILE="$HOME/.pi/personal/session-roles/roles/lead/session-states.json"
@@ -61,6 +66,12 @@ assert_a1() {
 	local nudged messages
 	nudged=$(jq -c 'select(.type=="custom" and .customType=="handoff-guard" and .data.outcome=="nudged")' "$OLD" | wc -l | tr -d ' ')
 	[ "$nudged" = 1 ] || fail A1 "old session has $nudged handoff-guard entries with outcome nudged, expected 1"
+	S=$(jq -sr 'until(length == 0 or (last | .type=="custom" and .customType=="handoff-guard" and .data.outcome=="nudged"); .[:-1])
+		| map(select(.type=="custom" and .customType=="session-states:transition")) | last | .data.to // empty' "$OLD")
+	[ -n "$S" ] || fail A1 "no session-states:transition before the nudge in the old session"
+	jq -e --arg s "$S" '.states | map(.name) | index($s) != null' "$ROLE_FILE" >/dev/null \
+		|| fail A1 "state at the nudge, $S, is not a state of $ROLE_FILE"
+	echo "guard.sh: state at the nudge: $S"
 	messages=$(jq -c --arg s "$S" 'select(.type=="custom_message" and .customType=="handoff-guard")
 		| select((.content|tostring) as $c | ($c|contains("WAIT")) and ($c|contains($s)))' "$OLD" | wc -l | tr -d ' ')
 	[ "$messages" = 1 ] || fail A1 "old session has $messages handoff-guard messages naming WAIT and $S, expected 1"
@@ -134,14 +145,18 @@ grep -rqF 'session-states:query' "$STORE/src" 2>/dev/null \
 [ -f "$ROLE_FILE" ] || die 2 "prerequisite missing: $ROLE_FILE"
 [ -f "$MULTI/index.ts" ] || die 2 "prerequisite missing: pi-multi-account at $MULTI/index.ts"
 [ -x "$PI_BOLT" ] || PI_BOLT=$(command -v pi-bolt)
-jq -e --arg s "$S" '.states | map(.name) | index($s) != null' "$ROLE_FILE" >/dev/null \
-	|| die 2 "prerequisite missing: state $S in $ROLE_FILE"
+jq -e --arg s "$LAUNCH_STATE" '.states | map(.name) | index($s) != null' "$ROLE_FILE" >/dev/null \
+	|| die 2 "prerequisite missing: state $LAUNCH_STATE in $ROLE_FILE"
 
 # --- setup --------------------------------------------------------------------
 
 TMP_ROOT="$HOME/.pi/personal/tmp/pi-handoff-verify"
 RUN="$TMP_ROOT/W4-$(date +%Y%m%d)/lead-haiku"
 T=g1-$(date +%s)
+
+for f in auth.json models.json session-roles; do
+	[ -e "$HOME/.pi/personal/$f" ] || die 2 "prerequisite missing: ~/.pi/personal/$f"
+done
 
 if [ -e "$RUN" ]; then
 	[ "${FORCE:-}" = 1 ] || die 2 "prerequisite missing: $RUN is free (it exists; rerun with FORCE=1 to move it to failed/)"
@@ -150,26 +165,27 @@ if [ -e "$RUN" ]; then
 		|| die 2 "prerequisite missing: cannot move the old run dir"
 fi
 
-mkdir -p "$RUN/proj" "$RUN/agent" "$RUN/sessions" || die 2 "prerequisite missing: cannot create $RUN"
-git -C "$RUN/proj" init -q -b main || die 2 "prerequisite missing: git init in $RUN/proj"
+# A setup failure from here on removes $RUN, so the next run is not refused.
+setup_die() { rm -rf "$RUN"; die 2 "prerequisite missing: $1"; }
+mkdir -p "$RUN/proj" "$RUN/agent" "$RUN/sessions" || setup_die "cannot create $RUN"
+git -C "$RUN/proj" init -q -b main || setup_die "git init in $RUN/proj"
 head -c 6144 /dev/zero | tr '\0' 'n' | fold -w 63 > "$RUN/proj/notes.txt"
 printf '%s\n' '{"handoff":{"contextGuard":{"tokens":1000,"growthMargin":300,"cooldownTurns":10}}}' > "$RUN/agent/settings.json"
 for f in auth.json models.json session-roles; do
-	[ -e "$HOME/.pi/personal/$f" ] || die 2 "prerequisite missing: ~/.pi/personal/$f"
-	ln -s "$HOME/.pi/personal/$f" "$RUN/agent/$f" || die 2 "prerequisite missing: ~/.pi/personal/$f"
+	ln -s "$HOME/.pi/personal/$f" "$RUN/agent/$f" || setup_die "symlink ~/.pi/personal/$f"
 done
 
-PANE=$(herdr pane split --current --direction right --cwd "$RUN/proj" --no-focus | jq -r .result.pane.pane_id) \
-	|| die 2 "prerequisite missing: herdr pane split"
-[ -n "$PANE" ] && [ "$PANE" != null ] || { PANE=""; die 2 "prerequisite missing: herdr pane split returned no pane"; }
+PANE=$(herdr pane split --current --direction right --cwd "$RUN/proj" --no-focus | jq -r .result.pane.pane_id)
+[ -n "$PANE" ] && [ "$PANE" != null ] || { PANE=""; setup_die "herdr pane split returned no pane"; }
 
 log() { echo "$(date -u +%FT%TZ) $*" >> "$RUN/drive.log"; }
-log "run $RUN pane $PANE state $S model $MODEL"
+log "run $RUN pane $PANE state $LAUNCH_STATE model $MODEL"
 
 # --- launch --------------------------------------------------------------------
 
-herdr pane run "$PANE" "PI_CODING_AGENT_DIR=$RUN/agent $PI_BOLT -ne -ns --no-mcp -e $MULTI/index.ts -e $STORE/index.ts -e $REPO/index.ts --skill $REPO/skills/pi-handoff --session-dir $RUN/sessions --model $MODEL --thinking off --state $S \"$PROMPT\"; printf 'PI-EXIT-$T-%s\\n' \$?"
-log "launch $MODEL --state $S"
+# $RUN/pi-exit carries the exit status (D29); the PI-EXIT line is for a human at the pane only.
+herdr pane run "$PANE" "PI_CODING_AGENT_DIR=$RUN/agent $PI_BOLT -ne -ns --no-mcp -e $MULTI/index.ts -e $STORE/index.ts -e $REPO/index.ts --skill $REPO/skills/pi-handoff --session-dir $RUN/sessions --model $MODEL --thinking off --state $LAUNCH_STATE \"$PROMPT\"; echo \$? > $RUN/pi-exit; printf 'PI-EXIT-$T-%s\\n' \$(cat $RUN/pi-exit)"
+log "launch $MODEL --state $LAUNCH_STATE"
 
 pane_idle() { # bounded: 50 x 6 s, idle across a 6 s settle
 	local _
@@ -210,11 +226,22 @@ pick_files
 log "session files: old=$OLD new=${NEW:-none}"
 
 if [ -z "$NEW" ]; then
+	# The old session may still be writing its handoff: judge only once it is idle.
+	pane_idle || { log "ABORT: old session still running"; abort A4 "old session still running after the idle bound, no second session file"; }
+	for _ in $(seq 1 15); do
+		[ "$(find "$RUN/sessions" -maxdepth 1 -name '*.jsonl' | wc -l | tr -d ' ')" -ge 2 ] && break
+		sleep 2
+	done
+	pick_files
+	log "after idle: old=$OLD new=${NEW:-none}"
+fi
+
+if [ -z "$NEW" ]; then
 	[ -n "$OLD" ] || fail A1 "no session file written under $RUN/sessions"
 	provider_failure "$OLD" && na "provider failure: rate-limited before any handoff"
 	assert_a1
 	assert_a2
-	fail A3 "no second session file within 120 s after the continue call"
+	fail A3 "no second session file after the old session went idle"
 fi
 
 # 3. the new session's first turn, then idle
@@ -229,20 +256,21 @@ case "$(last_stop "$NEW")" in
 	*) log "ABORT: last assistant turn of the new session not stop"; abort A4 "last assistant turn of the new session is not stop" ;;
 esac
 
-# 4. quit and read the exit sentinel
+# 4. quit; exit is read from the process table and $RUN/pi-exit, not the screen
+# (a TUI redraw after the in-process /continue can paint over a screen sentinel)
+pi_running() { # the pane's foreground process is not its shell
+	herdr pane process-info --pane "$PANE" 2>/dev/null \
+		| jq -e '.result.process_info | .foreground_process_group_id != .shell_pid' >/dev/null
+}
 herdr pane run "$PANE" "/quit"
 for _ in $(seq 1 60); do
-	herdr pane read "$PANE" --source visible --lines 40 | grep -qE "PI-EXIT-$T-[0-9]" && break
+	pi_running || break
 	sleep 1
 done
-herdr pane read "$PANE" --source visible --lines 40 | grep -qE "PI-EXIT-$T-[0-9]" \
+sleep 1
+{ ! pi_running && [ -s "$RUN/pi-exit" ]; } \
 	|| { log "ABORT: pi did not exit"; abort A4 "pi did not exit after /quit"; }
-log "exit sentinel read"
+log "pi exit status $(cat "$RUN/pi-exit")"
 
-run_assertions_after_exit() {
-	if ! herdr pane read "$PANE" --source visible --lines 40 | grep -q "PI-EXIT-$T-0"; then
-		fail A4 "pi-bolt exited non-zero"
-	fi
-	run_assertions
-}
-run_assertions_after_exit
+[ "$(tr -d '[:space:]' < "$RUN/pi-exit")" = 0 ] || fail A4 "pi-bolt exited with status $(cat "$RUN/pi-exit")"
+run_assertions
