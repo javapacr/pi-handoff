@@ -274,12 +274,26 @@ export function buildNudgeNotice(tokens: number, state: string): string {
 }
 
 /** The agent message: hand off, keep `state`, re-enter it and WAIT. */
+/**
+ * The `## Next Task` a nudged handoff carries, verbatim. The resumed session
+ * waits: any extra step the old session adds (verify, re-mark, route) is one
+ * the new session acts on, so the line forbids them by name.
+ */
+export function nextTaskWaitLine(state: string): string {
+	return (
+		`Re-enter \`${state}\` and WAIT. Do not re-dispatch work already in flight; the ledger/epic is the source of truth. ` +
+		"Until the user or an intercom message gives new work, make no tool calls except reading files: no bash, edit, write, state_check or state_transition. " +
+		"If a session-states reminder lists unmet items, reply that you are waiting and change nothing."
+	);
+}
+
 export function buildNudgeMessage(tokens: number, state: string): string {
 	return [
 		`Context is at about ${roundedKiloTokens(tokens)}k tokens — time to hand off. You are idle in state \`${state}\`. Do this now:`,
 		"1. Load the pi-handoff skill.",
 		`2. Write the handoff document and call the \`continue\` tool without \`nextState\`, so the new session keeps \`${state}\`.`,
-		`3. Make \`## Next Task\`: re-enter \`${state}\` and WAIT. Do not re-dispatch work already in flight; the ledger/epic is the source of truth.`,
+		`3. Make \`## Next Task\` exactly the next line, copied verbatim, with no other steps added:`,
+		nextTaskWaitLine(state),
 		"Then stop.",
 	].join("\n");
 }

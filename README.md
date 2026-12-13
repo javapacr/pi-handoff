@@ -202,7 +202,7 @@ The first message's second line states what was seeded: `Session state: kept bui
 
 ### Context guard
 
-A manager or lead whose context passes `handoff.contextGuard.tokens` is told once, while idle, to hand off and keep its current state. The nudge is an agent message (it starts a turn) plus a UI notice; it is delivered only when the agent run settles (`agent_settled`). It asks the agent to load the pi-handoff skill, call `continue` without `nextState`, and write a `## Next Task` that re-enters the same state and WAITs instead of re-dispatching work already in flight.
+A manager or lead whose context passes `handoff.contextGuard.tokens` is told once, while idle, to hand off and keep its current state. The nudge is an agent message (it starts a turn) plus a UI notice; it is delivered only when the agent run settles (`agent_settled`). It asks the agent to load the pi-handoff skill, call `continue` without `nextState`, and make `## Next Task` one given line, copied verbatim: re-enter the same state and WAIT, re-dispatch nothing already in flight, make no tool calls except reading files until the user or an intercom message gives new work, and answer a session-states reminder by saying it is waiting.
 
 Settings: `enabled`, `tokens`, `growthMargin` and `cooldownTurns` (table above; `cooldownTurns` defaults to 10). An invalid value falls back to its default.
 
@@ -215,6 +215,7 @@ The guard nudges only when all of these hold:
 - **Cooldown.** A session launched by a handoff (it holds a `handoff-origin` entry) that would nudge within `cooldownTurns` assistant turns of that entry gets one UI notice instead — "Context is high, but this session was just handed off — no handoff suggested." — plus a `handoff-guard` entry, and no agent message, so handoffs never chain. Turns are counted from the branch's entries, so a reload keeps the count. A session that got the cooldown notice is never nudged again.
 - **Idle.** Idle means no open async subagent run and no live background job of this session. Jobs whose command contains `watch-downstream`, and the in-process watcher, do not count. Intercom waits count as idle. Limits: reload resets the run count; foreground subagents are not tracked. A run that never reports completion holds the guard until reload.
 - **Limit: queued turns.** The busy check sees only the agent's own state and queue. A turn another extension queues from its own `agent_settled` handler is not seen, so the nudge can follow it.
+- **Limit: in-flight intercom reply.** On handoff the old session shuts down. An intercom reply still in flight at that moment is expired by the broker and not delivered to the new session (it has a new session id and name). The new session does not receive it: tell the sender to re-send. The `## Next Task` already says the ledger is the source of truth, so the agent re-reads it instead of waiting on a lost reply.
 
 ### Lifecycle events
 
@@ -237,6 +238,8 @@ The payload carries a function, so it is not serializable: listeners run in-proc
 ## Testing
 
 `npm test` runs a behavioral smoke suite (339 checks). It stages the repo's TypeScript tree into a temp ESM context, stubs the `@earendil-works/*` runtime packages through node module hooks (repo devDep versions drift from pi's runtime aliases), loads the staged extension, and asserts: identical registration across settings shapes, the `/handoff` executor directly launching the successor (no save, no editor, no staging) with rescue-to-clipboard on every failure mode, registry-routed generation with `cacheRetention: "none"` and intact auth-by-construction, the continue tool's inline-document validate/repair loop + bare-`/continue` staging, branch-based bare-`/continue` recovery (newest-wins, restart-safe), the single-message continuation prompt (provenance + optional session-state line + document, no Phase Adherence appended), the session-state carry (golden fixture captured from upstream pi-session-states, keep/route decision table, stamp lines, drift fail-closed), lifecycle event pairing + the `↩ Continued` origin-entry notify, template/skill byte-sync, document-file extraction (git `--untracked-files=all` + tool-log union), the `handoff.skipTools` filter (matcher, defaults incl. `continue`, override/disable/malformed, clone-before-mutate), and the **zero-filesystem-writes invariant** across both flows (agent dir + repo + tmpdir snapshots).
+
+`bash scripts/live/guard.sh` is the context guard's live check: run it from a herdr pane. It drives a real lead session in pi-bolt to the guard, through the handoff, into the resumed session, and judges the run from the session JSONL. Its last line names the result (exit 0 PASS, 1 FAIL, 2 prerequisite missing, 3 N/A, 69 not in a herdr pane); `FORCE=1` moves an existing run dir aside (`runs/` for a PASS, `failed/` otherwise) and reruns, and `ASSERT_ONLY=<run dir>` re-checks a kept run. Details in [`docs/design/2026-12-13-idle-context-guard.md`](docs/design/2026-12-13-idle-context-guard.md).
 
 ## License
 
