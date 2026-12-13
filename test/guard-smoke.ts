@@ -1170,7 +1170,10 @@ export async function runGuardSmoke({
 			"Context is at about 130k tokens — time to hand off. You are idle in state `wait`. Do this now:\n" +
 			"1. Load the pi-handoff skill.\n" +
 			"2. Write the handoff document and call the `continue` tool without `nextState`, so the new session keeps `wait`.\n" +
-			"3. Make `## Next Task`: re-enter `wait` and WAIT. Do not re-dispatch work already in flight; the ledger/epic is the source of truth.\n" +
+			"3. Make `## Next Task` exactly the next line, copied verbatim, with no other steps added:\n" +
+			"Re-enter `wait` and WAIT. Do not re-dispatch work already in flight; the ledger/epic is the source of truth. " +
+			"Until the user or an intercom message gives new work, make no tool calls except reading files: no bash, edit, write, state_check or state_transition. " +
+			"If a session-states reminder lists unmet items, reply that you are waiting and change nothing.\n" +
 			"Then stop.";
 		const env = makeEnv();
 		fire(env);
